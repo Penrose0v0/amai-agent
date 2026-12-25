@@ -1,0 +1,216 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type Session struct {
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	Workspace    string    `json:"workspace"`
+	Backend      string    `json:"backend"`
+	Model        string    `json:"model,omitempty"`
+	Permissions  string    `json:"permissions"`
+	Origin       string    `json:"origin"`
+	ExtractedSeq int       `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// Message statuses.
+const (
+	Pending     = "pending"
+	Complete    = "complete"
+	Interrupted = "interrupted"
+	Failed      = "failed"
+)
+
+type Message struct {
+	Seq       int       `json:"seq"`
+	Role      string    `json:"role"`
+	Backend   string    `json:"backend"`
+	Text      string    `json:"text"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Native tracks one backend's own session for a conversation.
+type Native struct {
+	Generation int
+	SessionID  string // the backend's session id, empty until prompted
+	LastSeq    int
+	Injected   map[string]string // what the backend was given: key -> content hash
+}
+
+const sessionCols = "id,title,workspace,backend,model,permissions,origin,extracted_seq,created_at,updated_at"
+
+func scanSession(row interface{ Scan(...any) error }) (Session, error) {
+	var s Session
+	var created, updated int64
+	err := row.Scan(&s.ID, &s.Title, &s.Workspace, &s.Backend, &s.Model, &s.Permissions, &s.Origin, &s.ExtractedSeq, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	s.CreatedAt, s.UpdatedAt = fromUnix(created), fromUnix(updated)
+	return s, err
+}
+
+func (s *Store) CreateSession(ctx context.Context, v Session) error {
+	now := time.Now().Unix()
+	_, err := s.db.ExecContext(ctx, "INSERT INTO sessions("+sessionCols+") VALUES(?,?,?,?,?,?,?,0,?,?)",
+		v.ID, v.Title, v.Workspace, v.Backend, v.Model, v.Permissions, v.Origin, now, now)
+	return err
+}
+
+// Session finds a session by id or unique id suffix/prefix.
+func (s *Store) Session(ctx context.Context, ref string) (Session, error) {
+	v, err := scanSession(s.db.QueryRowContext(ctx, "SELECT "+sessionCols+" FROM sessions WHERE id=?", ref))
+	if !errors.Is(err, ErrNotFound) {
+		return v, err
+	}
+	if len(ref) < 4 || strings.ContainsAny(ref, "%_") {
+		return v, fmt.Errorf("session %q: %w", ref, ErrNotFound)
+	}
+	rows, err := s.sessions(ctx, "WHERE id LIKE ? OR id LIKE ? LIMIT 2", ref+"%", "%"+ref)
+	if err != nil {
+		return v, err
+	}
+	switch len(rows) {
+	case 0:
+		return v, fmt.Errorf("session %q: %w", ref, ErrNotFound)
+	case 1:
+		return rows[0], nil
+	}
+	return v, fmt.Errorf("session %q is ambiguous", ref)
+}
+
+func (s *Store) Sessions(ctx context.Context, limit int) ([]Session, error) {
+	return s.sessions(ctx, "ORDER BY updated_at DESC, rowid DESC LIMIT ?", limit)
+}
+
+func (s *Store) sessions(ctx context.Context, tail string, args ...any) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+sessionCols+" FROM sessions "+tail, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Session{}
+	for rows.Next() {
+		v, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// UpdateSession saves the user-adjustable settings of a session.
+func (s *Store) UpdateSession(ctx context.Context, v Session) error {
+	return changed(s.db.ExecContext(ctx,
+		"UPDATE sessions SET title=?,workspace=?,backend=?,model=?,permissions=? WHERE id=?",
+		v.Title, v.Workspace, v.Backend, v.Model, v.Permissions, v.ID))
+}
+
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	return changed(s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id=?", id))
+}
+
+func (s *Store) SetExtracted(ctx context.Context, id string, seq int) error {
+	return changed(s.db.ExecContext(ctx, "UPDATE sessions SET extracted_seq=? WHERE id=?", seq, id))
+}
+
+// Append adds a message and returns its sequence number.
+func (s *Store) Append(ctx context.Context, session string, m Message) (int, error) {
+	var seq int
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		now := time.Now().Unix()
+		if err := changed(tx.ExecContext(ctx, "UPDATE sessions SET updated_at=? WHERE id=?", now, session)); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `INSERT INTO messages(session_id,seq,role,backend,text,status,created_at)
+			VALUES(?1,(SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE session_id=?1),?2,?3,?4,?5,?6) RETURNING seq`,
+			session, m.Role, m.Backend, m.Text, m.Status, now).Scan(&seq)
+	})
+	return seq, err
+}
+
+func (s *Store) SetStatus(ctx context.Context, session string, seq int, status string) error {
+	return changed(s.db.ExecContext(ctx, "UPDATE messages SET status=? WHERE session_id=? AND seq=?", status, session, seq))
+}
+
+// Messages returns messages with seq > after, oldest first.
+func (s *Store) Messages(ctx context.Context, session string, after int) ([]Message, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT seq,role,backend,text,status,created_at FROM messages WHERE session_id=? AND seq>? ORDER BY seq", session, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var m Message
+		var at int64
+		if err := rows.Scan(&m.Seq, &m.Role, &m.Backend, &m.Text, &m.Status, &at); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = fromUnix(at)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// Native returns the state of a backend's own session, zero if there is none.
+func (s *Store) Native(ctx context.Context, session, backend string) (Native, error) {
+	n := Native{Generation: 1, Injected: map[string]string{}}
+	var injected string
+	err := s.db.QueryRowContext(ctx,
+		"SELECT generation,native_id,last_seq,injected FROM native_sessions WHERE session_id=? AND backend=?", session, backend).
+		Scan(&n.Generation, &n.SessionID, &n.LastSeq, &injected)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, nil
+	}
+	if err != nil {
+		return n, err
+	}
+	return n, json.Unmarshal([]byte(injected), &n.Injected)
+}
+
+func (s *Store) SaveNative(ctx context.Context, session, backend string, n Native) error {
+	injected, err := json.Marshal(n.Injected)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO native_sessions(session_id,backend,generation,native_id,last_seq,injected)
+		VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,backend) DO UPDATE SET
+		generation=excluded.generation, native_id=excluded.native_id, last_seq=excluded.last_seq, injected=excluded.injected`,
+		session, backend, n.Generation, n.SessionID, n.LastSeq, string(injected))
+	return err
+}
+
+// Relocate rewrites the workspace prefix of every session and job.
+func (s *Store) Relocate(ctx context.Context, from, to string) (int64, error) {
+	var total int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		for _, table := range []string{"sessions", "jobs"} {
+			res, err := tx.ExecContext(ctx, "UPDATE "+table+` SET workspace = ?2 || substr(workspace, length(?1)+1)
+				WHERE workspace = ?1 OR substr(workspace, 1, length(?1)+1) = ?1 || '/'`, from, to)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			total += n
+		}
+		return nil
+	})
+	return total, err
+}

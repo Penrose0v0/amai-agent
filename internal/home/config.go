@@ -1,0 +1,153 @@
+package home
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Permission modes, as understood by the execution layer.
+const (
+	ApproveReads = "approve-reads"
+	ApproveAll   = "approve-all"
+	DenyAll      = "deny-all"
+)
+
+// ValidPermissions reports whether mode is a known permission mode.
+func ValidPermissions(mode string) bool {
+	return slices.Contains([]string{ApproveReads, ApproveAll, DenyAll}, mode)
+}
+
+type Config struct {
+	DefaultBackend string                   `toml:"default_backend"`
+	Permissions    string                   `toml:"permissions"`
+	TurnTimeout    Duration                 `toml:"turn_timeout"`
+	WarmTTL        Duration                 `toml:"warm_ttl"`
+	Backends       map[string]BackendConfig `toml:"backends"`
+	Memory         MemoryConfig             `toml:"memory"`
+	Handoff        HandoffConfig            `toml:"handoff"`
+	Server         ServerConfig             `toml:"server"`
+	Amai           AmaiConfig               `toml:"amai"`
+}
+
+type BackendConfig struct {
+	Model      string            `toml:"model"`
+	Executable string            `toml:"executable"` // use this CLI instead of the bundled or detected one
+	Argv       []string          `toml:"argv"`       // custom ACP agent
+	Env        map[string]string `toml:"env"`
+}
+
+type MemoryConfig struct {
+	AutoExtract    bool   `toml:"auto_extract"`
+	ExtractBackend string `toml:"extract_backend"`
+	ExtractModel   string `toml:"extract_model"`
+	RecallLimit    int    `toml:"recall_limit"`
+	RecallChars    int    `toml:"recall_chars"`
+	PinnedChars    int    `toml:"pinned_chars"`
+}
+
+type HandoffConfig struct {
+	Chars int `toml:"chars"`
+}
+
+type ServerConfig struct {
+	Listen string `toml:"listen"`
+}
+
+// AmaiConfig connects the optional Amai personal-memory MCP server.
+type AmaiConfig struct {
+	Enabled   bool     `toml:"enabled"`
+	Command   []string `toml:"command"`    // local: stdio MCP server
+	URL       string   `toml:"url"`        // remote: streamable HTTP MCP endpoint
+	TokenFile string   `toml:"token_file"` // bearer token for url, relative to credentials/
+}
+
+// Duration is a time.Duration written as "30m" in TOML.
+type Duration time.Duration
+
+func (d *Duration) UnmarshalText(text []byte) error {
+	v, err := time.ParseDuration(string(text))
+	if err == nil && v <= 0 {
+		err = fmt.Errorf("duration %q must be positive", text)
+	}
+	*d = Duration(v)
+	return err
+}
+
+// Defaults returns the configuration used when nothing is set.
+func Defaults() Config {
+	return Config{
+		DefaultBackend: "claude",
+		Permissions:    ApproveReads,
+		TurnTimeout:    Duration(30 * time.Minute),
+		WarmTTL:        Duration(2 * time.Minute),
+		Backends:       map[string]BackendConfig{},
+		Memory: MemoryConfig{
+			AutoExtract: true, RecallLimit: 6, RecallChars: 4000, PinnedChars: 6000,
+		},
+		Handoff: HandoffConfig{Chars: 24000},
+		Server:  ServerConfig{Listen: "127.0.0.1:7717"},
+	}
+}
+
+const configTemplate = `# Amai Agent configuration. Commented values are the defaults.
+
+# default_backend = "claude"        # claude | codex | pi | a name defined under [backends]
+# permissions = "approve-reads"     # approve-reads | approve-all | deny-all
+# turn_timeout = "30m"
+# warm_ttl = "2m"                   # how long an idle execution process stays warm
+
+# [backends.claude]
+# model = ""                        # empty: the backend's own default
+# executable = ""                   # empty: claude on PATH, else the bundled one
+
+# [memory]
+# auto_extract = true               # extract long-term memory when a chat ends
+# extract_backend = ""              # empty: the session's backend
+# extract_model = ""                # empty: haiku for claude, else the backend default
+
+# [server]
+# listen = "127.0.0.1:7717"
+
+# [amai]                            # optional personal memory from Amai
+# enabled = false
+# command = ["/Applications/Amai.app/Contents/MacOS/amai-mcp", "--client", "amai-agent"]
+# url = ""                          # or a remote MCP endpoint
+# token_file = "amai.token"         # looked up in credentials/
+`
+
+// LoadConfig reads config.toml over the defaults, creating a commented template
+// on first use. Unknown keys are an error so that typos do not pass silently.
+func (h Home) LoadConfig() (Config, error) {
+	cfg := Defaults()
+	data, err := os.ReadFile(h.ConfigFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, WriteFile(h.ConfigFile(), []byte(configTemplate), 0o600)
+	}
+	if err != nil {
+		return cfg, err
+	}
+	meta, err := toml.Decode(string(data), &cfg)
+	if err != nil {
+		return cfg, fmt.Errorf("%s: %w", h.ConfigFile(), err)
+	}
+	if extra := meta.Undecoded(); len(extra) > 0 {
+		keys := make([]string, len(extra))
+		for i, k := range extra {
+			keys[i] = k.String()
+		}
+		return cfg, fmt.Errorf("%s: unknown keys: %s", h.ConfigFile(), strings.Join(keys, ", "))
+	}
+	if !ValidPermissions(cfg.Permissions) {
+		return cfg, fmt.Errorf("%s: invalid permissions %q", h.ConfigFile(), cfg.Permissions)
+	}
+	if cfg.Amai.Enabled && (len(cfg.Amai.Command) == 0) == (cfg.Amai.URL == "") {
+		return cfg, fmt.Errorf("%s: [amai] needs exactly one of command or url", h.ConfigFile())
+	}
+	return cfg, nil
+}
