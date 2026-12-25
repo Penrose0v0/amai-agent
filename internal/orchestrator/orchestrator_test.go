@@ -112,6 +112,20 @@ func TestMemoryIsInjectedOnceAndAgainWhenItChanges(t *testing.T) {
 	}
 }
 
+func TestSlashCommandsAreSentAlone(t *testing.T) {
+	a, f, s := setup(t)
+	turn(t, a, s, "hello")
+	remember(t, a, memory.Entry{Kind: "preference", Text: "Answer in haiku"})
+	turn(t, a, s, "/compact")
+	if f.last() != "/compact" {
+		t.Fatalf("sent %q", f.last())
+	}
+	turn(t, a, s, "next")
+	if !strings.Contains(f.last(), "haiku") {
+		t.Fatal("the deferred memory was lost")
+	}
+}
+
 func TestCompactionBringsMemoryBack(t *testing.T) {
 	a, f, s := setup(t)
 	remember(t, a, memory.Entry{Kind: "preference", Text: "Answer in haiku"})

@@ -46,7 +46,9 @@ func (e *rpcError) asError(backend string) error {
 	switch {
 	case e.Data.DetailCode == "AUTH_REQUIRED" || strings.Contains(strings.ToLower(msg), "authentication required"):
 		return fmt.Errorf("%s: %w", backend, execution.ErrAuth)
-	case e.Data.DetailCode == "SESSION_RESUME_REQUIRED" || e.Data.AcpxCode == "NO_SESSION":
+	case e.Data.DetailCode == "SESSION_RESUME_REQUIRED" || e.Data.AcpxCode == "NO_SESSION",
+		// The configuration changed while the backend process was still warm.
+		strings.Contains(msg, "different MCP config"):
 		return fmt.Errorf("%w (%s)", execution.ErrContextLost, msg)
 	case e.Data.AcpxCode == "TIMEOUT":
 		return execution.ErrTimeout
@@ -168,7 +170,7 @@ func (s *stream) update(m message) {
 	case "tool_call":
 		s.emit(execution.Event{Type: execution.EventTool, Text: u.Title})
 	case "compaction_update":
-		if u.Status == "completed" {
+		if u.Status == "completed" && !s.compacted { // Claude reports it twice
 			s.compacted = true
 			s.emit(execution.Event{Type: execution.EventCompaction})
 		}

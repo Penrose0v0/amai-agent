@@ -10,33 +10,41 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"amai-agent/internal/execution/acpx"
 	"amai-agent/internal/home"
 )
 
 // Name of the server as backends see it.
 const Name = "amai"
 
-// tools of Amai's MCP server, all read-only.
-var tools = []string{"search_memory", "get_timeline", "get_memory", "get_evidence", "search_observations", "get_observation"}
+// Tools of Amai's MCP server, all read-only and safe to approve without asking.
+var Tools = []string{"search_memory", "get_timeline", "get_memory", "get_evidence", "search_observations", "get_observation"}
 
-// Server returns the MCP server to offer to backends, or nil if the integration
-// is off. Whether Amai is online is not checked: backends tolerate a server
-// that does not start, and a list that changed mid-session would break it.
-func Server(h home.Home, cfg home.AmaiConfig) (*acpx.MCPServer, error) {
+const connectTimeout = 3 * time.Second
+
+// Upstream is Amai's own MCP server.
+type Upstream struct {
+	command []string
+	url     string
+	token   string
+}
+
+// Configured returns Amai's server, or nil if the integration is off.
+func Configured(h home.Home, cfg home.AmaiConfig) (*Upstream, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	s := &acpx.MCPServer{Name: Name, Command: cfg.Command, URL: cfg.URL, Tools: tools}
+	u := &Upstream{command: cfg.Command, url: cfg.URL}
 	if cfg.URL != "" && cfg.TokenFile != "" {
 		path := cfg.TokenFile
 		if !filepath.IsAbs(path) {
@@ -46,23 +54,45 @@ func Server(h home.Home, cfg home.AmaiConfig) (*acpx.MCPServer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("amai token: %w", err)
 		}
-		s.Headers = map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(token))}
+		u.token = strings.TrimSpace(string(token))
 	}
-	return s, nil
+	return u, nil
+}
+
+func (u *Upstream) connect(ctx context.Context) (*mcp.ClientSession, error) {
+	var transport mcp.Transport
+	if u.url != "" {
+		transport = &mcp.StreamableClientTransport{Endpoint: u.url, MaxRetries: -1, DisableStandaloneSSE: true,
+			HTTPClient: &http.Client{Transport: bearer(u.token)}}
+	} else {
+		transport = &mcp.CommandTransport{Command: exec.Command(u.command[0], u.command[1:]...)}
+	}
+	type outcome struct {
+		conn *mcp.ClientSession
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		conn, err := mcp.NewClient(&mcp.Implementation{Name: "amai-agent", Version: "1"}, nil).Connect(ctx, transport, nil)
+		done <- outcome{conn, err}
+	}()
+	// The connection outlives this call, so the time limit cannot be a context.
+	select {
+	case o := <-done:
+		return o.conn, o.err
+	case <-time.After(connectTimeout):
+		go func() {
+			if o := <-done; o.conn != nil {
+				o.conn.Close()
+			}
+		}()
+		return nil, errors.New("no answer from Amai")
+	}
 }
 
 // Probe connects to Amai and returns the names of the tools it offers.
-func Probe(ctx context.Context, s *acpx.MCPServer) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var transport mcp.Transport
-	if s.URL != "" {
-		transport = &mcp.StreamableClientTransport{Endpoint: s.URL, MaxRetries: -1, DisableStandaloneSSE: true,
-			HTTPClient: &http.Client{Transport: headers(s.Headers)}}
-	} else {
-		transport = &mcp.CommandTransport{Command: exec.CommandContext(ctx, s.Command[0], s.Command[1:]...)}
-	}
-	conn, err := mcp.NewClient(&mcp.Implementation{Name: "amai-agent", Version: "1"}, nil).Connect(ctx, transport, nil)
+func (u *Upstream) Probe(ctx context.Context) ([]string, error) {
+	conn, err := u.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -75,18 +105,52 @@ func Probe(ctx context.Context, s *acpx.MCPServer) ([]string, error) {
 	for i, t := range list.Tools {
 		names[i] = t.Name
 	}
-	if len(names) == 0 {
-		return nil, errors.New("connected, but no tools are offered")
-	}
 	return names, nil
 }
 
-type headers map[string]string
+// Proxy serves Amai's tools to a backend over stdio. Backends talk to this
+// proxy rather than to Amai so that they see a healthy server without tools
+// when Amai is offline, and so that they never hold Amai's token.
+func (u *Upstream) Proxy(ctx context.Context) error {
+	srv, stop := u.proxy(ctx)
+	defer stop()
+	return srv.Run(ctx, &mcp.StdioTransport{})
+}
 
-func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	for k, v := range h {
-		r.Header.Set(k, v)
+func (u *Upstream) proxy(ctx context.Context) (*mcp.Server, func()) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: Name, Version: "1"}, &mcp.ServerOptions{
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
+	conn, err := u.connect(ctx)
+	if err != nil {
+		slog.Info("amai is offline", "error", err)
+		return srv, func() {}
+	}
+	list, err := conn.ListTools(ctx, nil)
+	if err != nil {
+		slog.Info("amai offers no tools", "error", err)
+		return srv, func() { conn.Close() }
+	}
+	for _, tool := range list.Tools {
+		if !slices.Contains(Tools, tool.Name) {
+			continue // only what is known to be read-only
+		}
+		srv.AddTool(tool, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			res, err := conn.CallTool(ctx, &mcp.CallToolParams{Name: r.Params.Name, Arguments: r.Params.Arguments})
+			if err != nil {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Amai is not available: " + err.Error()}}}, nil
+			}
+			return res, nil
+		})
+	}
+	return srv, func() { conn.Close() }
+}
+
+type bearer string
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if b != "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+string(b))
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }

@@ -40,6 +40,26 @@ const amaiText = `
 Information about the user personally (their activity, history, people, screen) belongs to Amai and is available through the amai MCP tools when it is online. Look it up there; do not copy it into your long-term memory. If the tools are missing or fail, carry on without them.
 `
 
+// message decides what to send for a prompt. A slash command only works as the
+// very first characters, so it goes out alone and any new context waits for the
+// next turn; a session that knows nothing yet gets its context regardless.
+func (a *Agent) message(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt string) (string, map[string]string, error) {
+	if strings.HasPrefix(prompt, "/") && native.SessionID != "" && len(missedBy(native, history)) == 0 {
+		return prompt, native.Injected, nil
+	}
+	return a.compose(ctx, s, scope, native, history, prompt)
+}
+
+func missedBy(native store.Native, history []store.Message) []store.Message {
+	var missed []store.Message
+	for _, m := range history {
+		if m.Seq > native.LastSeq && m.Status != store.Failed {
+			missed = append(missed, m)
+		}
+	}
+	return missed
+}
+
 // compose builds the text sent to the backend: what it does not know yet,
 // followed by the user's prompt. It returns the updated set of injected items.
 func (a *Agent) compose(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt string) (string, map[string]string, error) {
@@ -80,13 +100,7 @@ func (a *Agent) compose(ctx context.Context, s store.Session, scope string, nati
 	}
 	writeMemories(&b, "Possibly relevant memory", recalled, a.Config.Memory.RecallChars, injected)
 
-	var missed []store.Message
-	for _, m := range history {
-		if m.Seq > native.LastSeq && m.Status != store.Failed {
-			missed = append(missed, m)
-		}
-	}
-	writeHandoff(&b, s.ID, missed, a.Config.Handoff.Chars)
+	writeHandoff(&b, s.ID, missedBy(native, history), a.Config.Handoff.Chars)
 
 	if b.Len() == 0 {
 		return prompt, injected, nil

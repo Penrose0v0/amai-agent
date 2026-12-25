@@ -82,6 +82,7 @@ const chatHelp = `/backend <name> [model]   continue this conversation on anothe
 /resume <id>              continue another session
 /new                      start a new session here
 /exit                     leave (also Ctrl-D)
+Other commands, such as /compact, go to the backend.
 End a line with \ to continue on the next one. Ctrl-C stops the current answer.`
 
 type chat struct {
@@ -133,9 +134,8 @@ func (ch *chat) loop(ctx context.Context) error {
 			continue
 		}
 		if strings.HasPrefix(line, "/") {
-			name, _, _ := strings.Cut(line[1:], " ")
-			if !strings.Contains(name, "/") { // "/Users/me/file" is a prompt, not a command
-				done, err := ch.command(ctx, line)
+			done, handled, err := ch.command(ctx, line)
+			if handled { // anything else, such as /compact, is for the backend
 				if err != nil {
 					ch.out.note("error: " + err.Error())
 				}
@@ -222,21 +222,22 @@ func (ch *chat) leave(ctx context.Context) {
 	}
 }
 
-func (ch *chat) command(ctx context.Context, line string) (done bool, err error) {
+// command runs one of the chat's own commands.
+func (ch *chat) command(ctx context.Context, line string) (done, handled bool, err error) {
 	name, arg, _ := strings.Cut(line, " ")
 	arg = strings.TrimSpace(arg)
 	switch name {
 	case "/exit", "/quit":
-		return true, nil
+		return true, true, nil
 	case "/help":
 		fmt.Println(chatHelp)
 	case "/backend":
 		backend, model, _ := strings.Cut(arg, " ")
 		if backend == "" {
-			return false, errors.New("which backend?")
+			return false, true, errors.New("which backend?")
 		}
 		if err := ch.checkBackend(backend); err != nil {
-			return false, err
+			return false, true, err
 		}
 		ch.s, err = ch.SwitchBackend(ctx, ch.s, backend, strings.TrimSpace(model))
 		ch.banner()
@@ -245,7 +246,7 @@ func (ch *chat) command(ctx context.Context, line string) (done bool, err error)
 		ch.banner()
 	case "/permissions":
 		if !home.ValidPermissions(arg) {
-			return false, errors.New("want approve-reads, approve-all or deny-all")
+			return false, true, errors.New("want approve-reads, approve-all or deny-all")
 		}
 		ch.s.Permissions = arg
 		err = ch.Store.UpdateSession(ctx, ch.s)
@@ -255,26 +256,26 @@ func (ch *chat) command(ctx context.Context, line string) (done bool, err error)
 		if arg == "" {
 			list, err := ch.Memory.List(scopes...)
 			printMemories(os.Stdout, list...)
-			return false, err
+			return false, true, err
 		}
 		hits, err := ch.Memory.Search(ctx, arg, 20, scopes...)
 		for _, h := range hits {
 			printMemories(os.Stdout, h.Entry)
 		}
-		return false, err
+		return false, true, err
 	case "/remember":
 		e, _, err := ch.Memory.Add(memory.Entry{Text: arg, Source: memory.SourceUser, Session: ch.s.ID})
 		if err == nil {
 			printMemories(os.Stdout, e)
 		}
-		return false, err
+		return false, true, err
 	case "/sessions":
-		return false, ch.printSessions(ctx, os.Stdout, 20)
+		return false, true, ch.printSessions(ctx, os.Stdout, 20)
 	case "/new", "/resume":
 		f := ch.new
 		if name == "/resume" {
 			if arg == "" {
-				return false, errors.New("which session?")
+				return false, true, errors.New("which session?")
 			}
 			f = sessionFlags{resume: arg}
 		} else {
@@ -282,13 +283,13 @@ func (ch *chat) command(ctx context.Context, line string) (done bool, err error)
 		}
 		next, err := ch.session(ctx, f, "chat")
 		if err != nil {
-			return false, err
+			return false, true, err
 		}
 		ch.leave(ctx)
 		ch.s = next
 		ch.banner()
 	default:
-		return false, fmt.Errorf("unknown command %s, see /help", name)
+		return false, false, nil
 	}
-	return false, err
+	return false, true, err
 }

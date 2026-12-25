@@ -22,6 +22,8 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
+var sessionID = regexp.MustCompile(`\d{8}-[0-9a-f]{8}`)
+
 type machine struct {
 	t    *testing.T
 	home string // data root
@@ -197,7 +199,7 @@ func TestExtraction(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)
 	m.run("run", "a sufficiently long message. REMEMBER the user's cat is called Mochi")
-	id := regexp.MustCompile(`\d{8}-[0-9a-f]{8}`).FindString(m.run("sessions", "list"))
+	id := sessionID.FindString(m.run("sessions", "list"))
 	if out := m.run("memory", "extract", id); !strings.Contains(out, "Mochi") {
 		t.Errorf("extract: %s", out)
 	}
@@ -210,6 +212,7 @@ func TestMigrationToAnotherMachine(t *testing.T) {
 	old := newMachine(t)
 	old.run("memory", "add", "--kind", "preference", "The user likes short answers")
 	old.run("run", "the code word is zebra")
+	session := sessionID.FindString(old.run("sessions", "list"))
 	old.run("job", "add", "daily", "report", "-s", "@daily")
 	if err := os.WriteFile(filepath.Join(old.home, "credentials", "secret"), []byte("hunter2"), 0o600); err != nil {
 		t.Fatal(err)
@@ -242,7 +245,7 @@ func TestMigrationToAnotherMachine(t *testing.T) {
 	}
 	next.ws = moved
 	next.run("relocate", "~/project", "~/moved")
-	next.expect("yes", "run", "-c", "SEEN the code word is zebra")
+	next.expect("yes", "run", "-r", session, "SEEN the code word is zebra")
 }
 
 func TestServe(t *testing.T) {

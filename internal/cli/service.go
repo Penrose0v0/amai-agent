@@ -340,10 +340,10 @@ func (a *app) doctorCommand() *cobra.Command {
 				report("workspace", err, "")
 			}
 		}
-		if personal, err := amai.Server(a.Home, a.Config.Amai); err != nil {
+		if up, err := amai.Configured(a.Home, a.Config.Amai); err != nil {
 			report("amai", err, "")
-		} else if personal != nil {
-			tools, err := amai.Probe(c.Context(), personal)
+		} else if up != nil {
+			tools, err := up.Probe(c.Context())
 			if err != nil {
 				fmt.Fprintf(w, "- %-10s offline, the agent works without it: %v\n", "amai", err)
 			} else {

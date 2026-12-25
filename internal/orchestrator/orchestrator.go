@@ -157,7 +157,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, emit func(ex
 	scope := a.Scope(dir)
 	var result execution.Result
 	for attempt := 0; ; attempt++ {
-		text, injected, cerr := a.compose(ctx, s, scope, native, history, prompt)
+		text, injected, cerr := a.message(ctx, s, scope, native, history, prompt)
 		if cerr != nil {
 			return none, errors.Join(cerr, a.Store.SetStatus(context.WithoutCancel(ctx), s.ID, seq, store.Failed))
 		}

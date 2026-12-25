@@ -111,10 +111,6 @@ func (a *app) open() error {
 	if err != nil {
 		return err
 	}
-	personal, err := amai.Server(h, cfg.Amai)
-	if err != nil {
-		slog.Warn("continuing without Amai", "error", err)
-	}
 	a.layer = &acpx.Layer{Home: h, Config: cfg, Servers: func(s execution.Session) []acpx.MCPServer {
 		servers := []acpx.MCPServer{{
 			Name:    mcpserver.Name,
@@ -122,8 +118,8 @@ func (a *app) open() error {
 			Env:     map[string]string{"AMAI_AGENT_SESSION": s.Tag, "AMAI_AGENT_SCOPE": s.Scope},
 			Tools:   mcpserver.Tools,
 		}}
-		if personal != nil {
-			servers = append(servers, *personal)
+		if cfg.Amai.Enabled {
+			servers = append(servers, acpx.MCPServer{Name: amai.Name, Command: []string{self, "--home", h.Root, "mcp", "--amai"}, Tools: amai.Tools})
 		}
 		return servers
 	}}
@@ -454,12 +450,23 @@ func (a *app) relocateCommand() *cobra.Command {
 }
 
 func (a *app) mcpCommand() *cobra.Command {
-	return &cobra.Command{
+	var personal bool
+	c := &cobra.Command{
 		Use:    "mcp",
 		Short:  "Serve the agent's memory over MCP on standard input and output",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: a.with(func(c *cobra.Command, _ []string) error {
+			if personal {
+				up, err := amai.Configured(a.Home, a.Config.Amai)
+				if err != nil {
+					return err
+				}
+				if up == nil {
+					return errors.New("the Amai integration is off")
+				}
+				return up.Proxy(c.Context())
+			}
 			scope := os.Getenv("AMAI_AGENT_SCOPE")
 			if scope == "" { // started by a backend that does not pass our environment on
 				cwd, err := os.Getwd()
@@ -472,6 +479,8 @@ func (a *app) mcpCommand() *cobra.Command {
 			return srv.Run(c.Context(), a.version)
 		}),
 	}
+	c.Flags().BoolVar(&personal, "amai", false, "serve Amai's tools instead, or none while it is offline")
+	return c
 }
 
 func table(out io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(out, 0, 4, 2, ' ', 0) }

@@ -28,14 +28,12 @@ import (
 	"amai-agent/internal/home"
 )
 
-// MCPServer is a tool server offered to the agent.
+// MCPServer is a stdio tool server offered to the agent.
 type MCPServer struct {
 	Name    string
-	Command []string          // stdio
-	URL     string            // streamable HTTP
-	Headers map[string]string // for URL
-	Env     map[string]string // for Command
-	Tools   []string          // tools approved without asking
+	Command []string
+	Env     map[string]string
+	Tools   []string // tools approved without asking
 }
 
 // Layer runs turns through ACPX.
@@ -93,16 +91,34 @@ func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
 	case backend == "pi":
 		err = script(modulePath(h, "pi", "pi-acp", "dist", "index.js"))
 		a.Env["PI_CODING_AGENT_DIR"] = l.piDir()
-		a.Env["PI_ACP_PI_COMMAND"] = modulePath(h, "pi", ".bin", "pi")
 		a.Env["PI_SKIP_VERSION_CHECK"] = "1"
-		if cfg.Executable != "" {
-			a.Env["PI_ACP_PI_COMMAND"] = cfg.Executable
-		}
+		// The adapter keeps files in ~/.pi whatever PI_CODING_AGENT_DIR says, so
+		// it gets another HOME, and a wrapper gives Pi the real one back.
+		a.Env["HOME"] = l.piDir()
+		a.Env["PI_ACP_PI_COMMAND"] = l.piWrapper()
 	default:
 		return a, fmt.Errorf("unknown backend %q", backend)
 	}
 	maps.Copy(a.Env, cfg.Env)
 	return a, err
+}
+
+func (l *Layer) piWrapper() string { return filepath.Join(l.piDir(), "pi.sh") }
+
+func (l *Layer) writePiWrapper() error {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	pi := l.Config.Backends["pi"].Executable
+	if pi == "" {
+		pi = modulePath(l.Home, "pi", ".bin", "pi")
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	if err := os.MkdirAll(l.piDir(), 0o700); err != nil {
+		return err
+	}
+	return home.WriteFile(l.piWrapper(), []byte("#!/bin/sh\nHOME="+quote(userHome)+" exec "+quote(pi)+" \"$@\"\n"), 0o700)
 }
 
 func (l *Layer) piDir() string { return filepath.Join(l.Home.BackendsDir(), "pi") }
@@ -176,6 +192,11 @@ func (l *Layer) prepare(s execution.Session, withTools bool) ([]string, error) {
 	if model := s.Model; model != "" {
 		args = append(args, "--model", model)
 	}
+	if s.Backend == "pi" {
+		if err := l.writePiWrapper(); err != nil {
+			return nil, err
+		}
+	}
 	if !withTools {
 		return append(args, "--deny-all", s.Backend), nil
 	}
@@ -205,10 +226,6 @@ func acpServers(servers []MCPServer) []map[string]any {
 	}
 	out := []map[string]any{}
 	for _, s := range servers {
-		if s.URL != "" {
-			out = append(out, map[string]any{"name": s.Name, "type": "http", "url": s.URL, "headers": pairs(s.Headers)})
-			continue
-		}
 		out = append(out, map[string]any{"name": s.Name, "type": "stdio", "command": s.Command[0], "args": s.Command[1:], "env": pairs(s.Env)})
 	}
 	return out
@@ -217,10 +234,6 @@ func acpServers(servers []MCPServer) []map[string]any {
 func piServers(servers []MCPServer) map[string]any {
 	out := map[string]any{}
 	for _, s := range servers {
-		if s.URL != "" {
-			out[s.Name] = map[string]any{"url": s.URL, "headers": s.Headers}
-			continue
-		}
 		// Shared by all Pi sessions, so nothing session-specific may go in; the
 		// memory server falls back to its working directory for the scope.
 		out[s.Name] = map[string]any{"command": s.Command[0], "args": s.Command[1:], "exposure": "direct"}
