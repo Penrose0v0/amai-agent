@@ -1,0 +1,305 @@
+// Command mock-acp is a deterministic ACP agent for tests and for checking a
+// deployment without a model or an account. It speaks real ACP over stdio, keeps
+// its own sessions on disk like a real agent, and really calls MCP tools.
+//
+// The last line of a prompt selects what it does:
+//
+//	SEEN <word>          answers yes or no: did this session ever receive <word>?
+//	CALL <tool> <json>   asks permission, then calls the amai-agent MCP tool
+//	EDIT                 asks permission to edit a file, reports the decision
+//	SLEEP                waits until cancelled
+//	anything else        is echoed
+//
+// A memory extraction prompt is answered with one memory per "REMEMBER <text>".
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type rpc struct {
+	Version string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type mcpServer struct {
+	Name    string                         `json:"name"`
+	Command string                         `json:"command"`
+	Args    []string                       `json:"args"`
+	Env     []struct{ Name, Value string } `json:"env"`
+}
+
+type session struct {
+	Prompts []string `json:"prompts"`
+	servers []mcpServer
+	cwd     string
+	cancel  context.CancelFunc
+}
+
+type server struct {
+	dir string
+
+	mu       sync.Mutex // guards everything below and stdout
+	out      *json.Encoder
+	sessions map[string]*session
+	waiting  map[string]chan json.RawMessage
+	nextID   int
+}
+
+func main() {
+	dir := os.Getenv("MOCK_ACP_DIR")
+	if dir == "" {
+		fmt.Fprintln(os.Stderr, "mock-acp: set MOCK_ACP_DIR to a directory for its sessions")
+		os.Exit(2)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, "mock-acp:", err)
+		os.Exit(1)
+	}
+	s := &server{dir: dir, out: json.NewEncoder(os.Stdout), sessions: map[string]*session{}, waiting: map[string]chan json.RawMessage{}}
+	in := bufio.NewReader(os.Stdin)
+	for {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var m rpc
+		if json.Unmarshal(line, &m) != nil {
+			continue
+		}
+		if m.Method == "" {
+			s.mu.Lock()
+			ch := s.waiting[string(m.ID)]
+			delete(s.waiting, string(m.ID))
+			s.mu.Unlock()
+			if ch != nil {
+				ch <- m.Result
+			}
+			continue
+		}
+		go s.dispatch(m)
+	}
+}
+
+func (s *server) send(m rpc) {
+	m.Version = "2.0"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.out.Encode(m) // the client is gone if this fails; stdin will close too
+}
+
+func raw(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (s *server) dispatch(m rpc) {
+	var p struct {
+		SessionID  string                  `json:"sessionId"`
+		Cwd        string                  `json:"cwd"`
+		MCPServers []mcpServer             `json:"mcpServers"`
+		Prompt     []struct{ Text string } `json:"prompt"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	reply := func(v any) { s.send(rpc{ID: m.ID, Result: raw(v)}) }
+	switch m.Method {
+	case "initialize":
+		reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "mock-acp", "version": "1"},
+			"agentCapabilities": map[string]any{"loadSession": true}})
+	case "session/new":
+		id := rand.Text()
+		s.mu.Lock()
+		s.sessions[id] = &session{servers: p.MCPServers, cwd: p.Cwd}
+		s.mu.Unlock()
+		s.save(id)
+		reply(map[string]string{"sessionId": id})
+	case "session/load":
+		data, err := os.ReadFile(s.file(p.SessionID))
+		sess := &session{servers: p.MCPServers, cwd: p.Cwd}
+		if err != nil || json.Unmarshal(data, sess) != nil {
+			s.send(rpc{ID: m.ID, Error: &rpcError{Code: -32603, Message: "session not found"}})
+			return
+		}
+		s.mu.Lock()
+		s.sessions[p.SessionID] = sess
+		s.mu.Unlock()
+		s.say(p.SessionID, "replayed history that must not be shown")
+		reply(map[string]any{})
+	case "session/cancel":
+		s.mu.Lock()
+		if sess := s.sessions[p.SessionID]; sess != nil && sess.cancel != nil {
+			sess.cancel()
+		}
+		s.mu.Unlock()
+	case "session/prompt":
+		var text strings.Builder
+		for _, block := range p.Prompt {
+			text.WriteString(block.Text)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s.mu.Lock()
+		sess := s.sessions[p.SessionID]
+		sess.cancel = cancel
+		s.mu.Unlock()
+		answer := s.act(ctx, p.SessionID, sess, text.String())
+		s.mu.Lock()
+		sess.Prompts = append(sess.Prompts, text.String())
+		s.mu.Unlock()
+		s.save(p.SessionID)
+		stop := "end_turn"
+		if ctx.Err() != nil {
+			stop = "cancelled"
+		} else {
+			s.say(p.SessionID, answer)
+		}
+		reply(map[string]string{"stopReason": stop})
+	default:
+		if m.ID != nil {
+			s.send(rpc{ID: m.ID, Error: &rpcError{Code: -32601, Message: "method not found"}})
+		}
+	}
+}
+
+func (s *server) file(id string) string {
+	return filepath.Join(s.dir, filepath.Base(id)+".json")
+}
+
+func (s *server) save(id string) {
+	s.mu.Lock()
+	data := raw(s.sessions[id])
+	s.mu.Unlock()
+	if err := os.WriteFile(s.file(id), data, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "mock-acp:", err)
+	}
+}
+
+func (s *server) update(id string, update any) {
+	s.send(rpc{Method: "session/update", Params: raw(map[string]any{"sessionId": id, "update": update})})
+}
+
+func (s *server) say(id, text string) {
+	s.update(id, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": text}})
+}
+
+var remember = regexp.MustCompile(`REMEMBER ([^\n"\\]+)`)
+
+func (s *server) act(ctx context.Context, id string, sess *session, prompt string) string {
+	if strings.Contains(prompt, "<amai-agent-extract>") {
+		items := []map[string]string{}
+		for _, m := range remember.FindAllStringSubmatch(prompt, -1) {
+			items = append(items, map[string]string{"scope": "global", "kind": "fact", "text": strings.TrimSpace(m[1])})
+		}
+		return "```json\n" + string(raw(items)) + "\n```"
+	}
+	lines := strings.Split(strings.TrimSpace(prompt), "\n")
+	last := lines[len(lines)-1]
+	verb, rest, _ := strings.Cut(last, " ")
+	switch verb {
+	case "SEEN":
+		s.mu.Lock()
+		history := strings.Join(sess.Prompts, "\n") + "\n" + strings.TrimSuffix(strings.TrimSpace(prompt), last)
+		s.mu.Unlock()
+		if strings.Contains(history, rest) {
+			return "yes"
+		}
+		return "no"
+	case "SLEEP":
+		<-ctx.Done()
+		return ""
+	case "EDIT":
+		if s.ask(id, "Edit file.txt", "edit") {
+			return "edit allowed"
+		}
+		return "edit refused"
+	case "CALL":
+		tool, args, _ := strings.Cut(rest, " ")
+		if !s.ask(id, "mcp__amai-agent__"+tool, "other") {
+			return "tool refused"
+		}
+		out, err := call(ctx, sess, tool, json.RawMessage(args))
+		if err != nil {
+			return "tool error: " + err.Error()
+		}
+		return out
+	}
+	return "echo: " + last
+}
+
+func (s *server) ask(id, title, kind string) bool {
+	s.mu.Lock()
+	s.nextID++
+	reqID := raw(fmt.Sprintf("ask-%d", s.nextID))
+	ch := make(chan json.RawMessage, 1)
+	s.waiting[string(reqID)] = ch
+	s.mu.Unlock()
+	call := fmt.Sprintf("call-%s", reqID)
+	s.update(id, map[string]any{"sessionUpdate": "tool_call", "toolCallId": call, "title": title, "kind": kind, "status": "pending"})
+	s.send(rpc{ID: reqID, Method: "session/request_permission", Params: raw(map[string]any{
+		"sessionId": id,
+		"toolCall":  map[string]any{"toolCallId": call, "title": title, "kind": kind},
+		"options": []map[string]string{
+			{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+			{"optionId": "no", "name": "Reject", "kind": "reject_once"},
+		},
+	})})
+	var r struct{ Outcome struct{ OptionID string } }
+	_ = json.Unmarshal(<-ch, &r)
+	return r.Outcome.OptionID == "yes"
+}
+
+func call(ctx context.Context, sess *session, tool string, args json.RawMessage) (string, error) {
+	for _, srv := range sess.servers {
+		if srv.Name != "amai-agent" {
+			continue
+		}
+		cmd := exec.Command(srv.Command, srv.Args...)
+		cmd.Dir = sess.cwd
+		cmd.Env = os.Environ()
+		for _, e := range srv.Env {
+			cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "mock-acp", Version: "1"}, nil)
+		conn, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			return "", err
+		}
+		defer conn.Close()
+		res, err := conn.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			return "", err
+		}
+		var out strings.Builder
+		for _, c := range res.Content {
+			if t, ok := c.(*mcp.TextContent); ok {
+				out.WriteString(t.Text)
+			}
+		}
+		return out.String(), nil
+	}
+	return "", fmt.Errorf("no amai-agent MCP server was offered")
+}
