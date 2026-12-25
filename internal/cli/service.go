@@ -1,0 +1,358 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/spf13/cobra"
+
+	"amai-agent/internal/amai"
+	"amai-agent/internal/backup"
+	"amai-agent/internal/execution/acpx"
+	"amai-agent/internal/home"
+	"amai-agent/internal/orchestrator"
+	"amai-agent/internal/scheduler"
+	"amai-agent/internal/server"
+	"amai-agent/internal/store"
+)
+
+func (a *app) scheduler() *scheduler.Scheduler {
+	return &scheduler.Scheduler{Home: a.Home, Store: a.Store, Run: a.runJob}
+}
+
+func (a *app) runJob(ctx context.Context, j store.Job) (string, string, error) {
+	id := j.SessionID
+	if id == "" {
+		s, err := a.NewSession(ctx, orchestrator.Options{Workspace: j.Workspace, Backend: j.Backend, Model: j.Model, Permissions: j.Permissions, Origin: "job"})
+		if err != nil {
+			return "", "", err
+		}
+		id = s.ID
+	}
+	m, err := a.Turn(ctx, id, j.Prompt, nil)
+	if err == nil && m.Status != store.Complete {
+		err = errors.New("the turn was interrupted")
+	}
+	return id, m.Text, err
+}
+
+func (a *app) serveCommand() *cobra.Command {
+	var listen string
+	c := &cobra.Command{
+		Use:   "serve",
+		Short: "Run scheduled jobs and the HTTP/WebSocket API",
+		Args:  cobra.NoArgs,
+	}
+	c.Flags().StringVar(&listen, "listen", "", `address of the API, or "off" (default from config)`)
+	c.RunE = a.with(func(c *cobra.Command, _ []string) error {
+		lock := flock.New(filepath.Join(a.Home.RunDir(), "serve.lock"))
+		if ok, err := lock.TryLock(); err != nil {
+			return err
+		} else if !ok {
+			return errors.New("another `serve` is already running for this data root")
+		}
+		defer lock.Unlock()
+		if listen == "" {
+			listen = a.Config.Server.Listen
+		}
+		ctx, cancel := context.WithCancelCause(c.Context())
+		defer cancel(nil)
+		var wg sync.WaitGroup
+		if listen != "off" {
+			token, err := server.Token(a.Home)
+			if err != nil {
+				return err
+			}
+			ln, err := net.Listen("tcp", listen)
+			if err != nil {
+				return err
+			}
+			slog.Info("api listening", "address", ln.Addr().String(), "token_file", filepath.Join(a.Home.CredentialsDir(), "api-token"))
+			wg.Go(func() {
+				if err := server.Serve(ctx, a.Agent, a.version, token, ln); err != nil {
+					cancel(err)
+				}
+			})
+		}
+		slog.Info("scheduler running", "home", a.Home.Root)
+		err := a.scheduler().Serve(ctx)
+		wg.Wait()
+		if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+			err = errors.Join(err, cause)
+		}
+		slog.Info("stopped")
+		return err
+	})
+	return c
+}
+
+func (a *app) jobCommand() *cobra.Command {
+	c := &cobra.Command{Use: "job", Aliases: []string{"jobs"}, Short: "Manage scheduled jobs (run by `amai-agent serve`)"}
+
+	var j store.Job
+	var dir string
+	var yes bool
+	add := &cobra.Command{
+		Use:   "add <name> <prompt>",
+		Short: "Schedule a prompt",
+		Example: `  amai-agent job add news "Summarise today's Go news" --schedule "30 8 * * 1-5"
+  amai-agent job add check "Check the build" --schedule "every 2h" -C ~/code/app
+  amai-agent job add remind "Remind me to renew the domain" --schedule "at 2027-01-10 09:00"`,
+		Args: cobra.ExactArgs(2),
+	}
+	fl := add.Flags()
+	fl.StringVarP(&j.Schedule, "schedule", "s", "", `cron expression, @daily, "every 2h" or "at 2027-01-10 09:00"`)
+	fl.StringVar(&j.Timezone, "timezone", "", "IANA time zone (default: this machine's)")
+	fl.StringVarP(&j.Backend, "backend", "b", "", "backend (default from config)")
+	fl.StringVarP(&j.Model, "model", "m", "", "model")
+	fl.StringVarP(&dir, "dir", "C", "", "workspace (default: the agent's own)")
+	fl.StringVar(&j.SessionID, "session", "", "continue this session on every run instead of starting a new one")
+	fl.BoolVarP(&yes, "yes", "y", false, "approve every tool call; nobody is there to ask")
+	_ = add.MarkFlagRequired("schedule")
+	add.RunE = a.with(func(c *cobra.Command, args []string) error {
+		ctx := c.Context()
+		j.ID, j.Name, j.Prompt, j.Enabled = home.NewID(), args[0], args[1], true
+		if j.Timezone == "" {
+			j.Timezone = localZone()
+		}
+		var err error
+		if j.NextRun, err = scheduler.Next(j.Schedule, j.Timezone, time.Now()); err != nil {
+			return err
+		}
+		if j.NextRun.IsZero() {
+			return errors.New("that time has already passed")
+		}
+		if j.Backend == "" {
+			j.Backend = a.Config.DefaultBackend
+		}
+		if err := a.checkBackend(j.Backend); err != nil {
+			return err
+		}
+		if dir == "" {
+			dir = a.Home.Workspace()
+		}
+		if dir, err = home.CheckWorkspace(dir); err != nil {
+			return err
+		}
+		j.Workspace = a.Home.Portable(dir)
+		if j.Permissions = a.Config.Permissions; yes {
+			j.Permissions = home.ApproveAll
+		}
+		if j.SessionID != "" {
+			s, err := a.Store.Session(ctx, j.SessionID)
+			if err != nil {
+				return err
+			}
+			j.SessionID = s.ID
+		}
+		if err := a.Store.CreateJob(ctx, j); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return fmt.Errorf("there is already a job named %q", j.Name)
+			}
+			return err
+		}
+		fmt.Fprintf(c.OutOrStdout(), "%s will next run at %s, if `amai-agent serve` is running\n", j.Name, stamp(j.NextRun))
+		return nil
+	})
+
+	one := func(use, short string, fn func(*cobra.Command, store.Job) error) *cobra.Command {
+		return &cobra.Command{Use: use + " <name>", Short: short, Args: cobra.ExactArgs(1), RunE: a.with(func(c *cobra.Command, args []string) error {
+			job, err := a.Store.Job(c.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return fn(c, job)
+		})}
+	}
+	c.AddCommand(add,
+		&cobra.Command{Use: "list", Short: "List jobs", Args: cobra.NoArgs, RunE: a.with(func(c *cobra.Command, _ []string) error {
+			jobs, err := a.Store.Jobs(c.Context())
+			if err != nil {
+				return err
+			}
+			w := table(c.OutOrStdout())
+			fmt.Fprintln(w, "NAME\tSCHEDULE\tNEXT RUN\tBACKEND\tFAILURES\tPROMPT")
+			for _, j := range jobs {
+				next := stamp(j.NextRun)
+				if !j.Enabled {
+					next = "paused"
+				}
+				fmt.Fprintf(w, "%s\t%s (%s)\t%s\t%s\t%d\t%.50q\n", j.Name, j.Schedule, j.Timezone, next, j.Backend, j.Failures, j.Prompt)
+			}
+			return w.Flush()
+		})},
+		one("runs", "Show a job's recent runs", func(c *cobra.Command, j store.Job) error {
+			runs, err := a.Store.Runs(c.Context(), j.ID, 20)
+			if err != nil {
+				return err
+			}
+			w := table(c.OutOrStdout())
+			fmt.Fprintln(w, "STARTED\tTOOK\tSTATUS\tSESSION\tRESULT")
+			for _, r := range runs {
+				took := "-"
+				if !r.FinishedAt.IsZero() {
+					took = r.FinishedAt.Sub(r.StartedAt).String()
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%.80q\n", stamp(r.StartedAt), took, r.Status, r.SessionID, r.Detail)
+			}
+			return w.Flush()
+		}),
+		one("run", "Run a job now", func(c *cobra.Command, j store.Job) error {
+			run, err := a.scheduler().RunNow(c.Context(), j)
+			if err != nil {
+				return err
+			}
+			if run.Status != store.RunOK {
+				return fmt.Errorf("job %s: %s", run.Status, run.Detail)
+			}
+			fmt.Fprintln(c.OutOrStdout(), run.Detail)
+			return nil
+		}),
+		one("pause", "Stop running a job", func(c *cobra.Command, j store.Job) error {
+			return a.Store.SetJobEnabled(c.Context(), j.ID, false, time.Time{})
+		}),
+		one("resume", "Run a paused job again", func(c *cobra.Command, j store.Job) error {
+			next, err := scheduler.Next(j.Schedule, j.Timezone, time.Now())
+			if err != nil {
+				return err
+			}
+			if next.IsZero() {
+				return errors.New("its time has already passed")
+			}
+			return a.Store.SetJobEnabled(c.Context(), j.ID, true, next)
+		}),
+		one("rm", "Delete a job and its history", func(c *cobra.Command, j store.Job) error {
+			return a.Store.DeleteJob(c.Context(), j.ID)
+		}))
+	return c
+}
+
+// localZone returns the machine's IANA zone name, so that a job keeps its
+// meaning when the data root moves to a machine in another zone.
+func localZone() string {
+	if name := time.Local.String(); name != "Local" {
+		return name
+	}
+	if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
+		if _, name, ok := strings.Cut(target, "zoneinfo/"); ok {
+			if _, err := time.LoadLocation(name); err == nil {
+				return name
+			}
+		}
+	}
+	return "Local"
+}
+
+func (a *app) backupCommand() *cobra.Command {
+	c := &cobra.Command{Use: "backup", Short: "Back up, verify and restore the data root",
+		Long: "Back up, verify and restore the data root. Backups contain configuration, memory, sessions, jobs, skills and\n" +
+			"the agent's own workspace. They never contain credentials, installed runtimes or vendor sessions, and they are not encrypted."}
+	var out string
+	create := &cobra.Command{Use: "create", Short: "Write a backup archive", Args: cobra.NoArgs, RunE: a.with(func(c *cobra.Command, _ []string) error {
+		if out == "" {
+			out = "amai-agent-" + time.Now().Format("20060102-150405") + ".tar.gz"
+		}
+		m, err := backup.Create(c.Context(), a.Home, a.Store, a.version, out)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.OutOrStdout(), "%s: %d files\n", out, len(m.Files))
+		for _, p := range m.Skipped {
+			fmt.Fprintf(c.ErrOrStderr(), "skipped (not a regular file): %s\n", p)
+		}
+		return nil
+	})}
+	create.Flags().StringVarP(&out, "output", "o", "", "archive to write (default: a dated file here)")
+	c.AddCommand(create,
+		&cobra.Command{Use: "verify <archive>", Short: "Check an archive completely", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+			m, err := backup.Verify(c.Context(), args[0])
+			if err == nil {
+				fmt.Fprintf(c.OutOrStdout(), "ok: %d files, made on %s at %s\n", len(m.Files), m.Platform, stamp(m.CreatedAt))
+			}
+			return err
+		}},
+		&cobra.Command{Use: "restore <archive>", Short: "Restore into a new data root (see --home)", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+			h, err := home.Resolve(a.homeDir)
+			if err != nil {
+				return err
+			}
+			m, paused, err := backup.Restore(c.Context(), args[0], h)
+			if err != nil {
+				return err
+			}
+			w := c.OutOrStdout()
+			fmt.Fprintf(w, "restored %d files to %s\n", len(m.Files), h.Root)
+			if paused > 0 {
+				fmt.Fprintf(w, "%d jobs are paused so that they do not run on two machines; `amai-agent job resume <name>` starts them here\n", paused)
+			}
+			fmt.Fprintln(w, "next: `amai-agent setup`, log in to the backends, then `amai-agent doctor`")
+			return nil
+		}})
+	return c
+}
+
+func (a *app) doctorCommand() *cobra.Command {
+	return &cobra.Command{Use: "doctor", Short: "Check this installation without calling a model", Args: cobra.NoArgs, RunE: a.with(func(c *cobra.Command, _ []string) error {
+		w := c.OutOrStdout()
+		problems := 0
+		report := func(name string, err error, detail string) {
+			if err != nil {
+				problems++
+				fmt.Fprintf(w, "✗ %-10s %v\n", name, err)
+				return
+			}
+			fmt.Fprintf(w, "✓ %-10s %s\n", name, detail)
+		}
+		report("home", nil, a.Home.Root)
+		entries, err := a.Memory.List()
+		if err == nil {
+			_, err = a.Memory.Search(c.Context(), "doctor", 1)
+		}
+		report("memory", err, fmt.Sprintf("%d entries", len(entries)))
+		names := acpx.Backends
+		for name := range a.Config.Backends {
+			if len(a.Config.Backends[name].Argv) > 0 {
+				names = append(names[:len(names):len(names)], name)
+			}
+		}
+		for _, name := range names {
+			if err := a.layer.Available(name); err != nil && name != a.Config.DefaultBackend {
+				fmt.Fprintf(w, "- %-10s not installed (amai-agent setup %s)\n", name, name)
+				continue
+			} else {
+				report(name, err, "installed; login is checked on first use")
+			}
+		}
+		sessions, err := a.Store.Sessions(c.Context(), 100000)
+		report("sessions", err, fmt.Sprintf("%d", len(sessions)))
+		missing := map[string]bool{}
+		for _, s := range sessions {
+			if _, err := home.CheckWorkspace(a.Home.Expand(s.Workspace)); err != nil && !missing[s.Workspace] {
+				missing[s.Workspace] = true
+				report("workspace", err, "")
+			}
+		}
+		if personal, err := amai.Server(a.Home, a.Config.Amai); err != nil {
+			report("amai", err, "")
+		} else if personal != nil {
+			tools, err := amai.Probe(c.Context(), personal)
+			if err != nil {
+				fmt.Fprintf(w, "- %-10s offline, the agent works without it: %v\n", "amai", err)
+			} else {
+				report("amai", nil, strings.Join(tools, ", "))
+			}
+		}
+		if problems > 0 {
+			return fmt.Errorf("%d problems found", problems)
+		}
+		return nil
+	})}
+}
