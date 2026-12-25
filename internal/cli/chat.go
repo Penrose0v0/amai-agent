@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ergochat/readline"
@@ -106,7 +107,9 @@ func (a *app) chatCommand() *cobra.Command {
 		}
 		ch := &chat{app: a, s: s, out: newPrinter(os.Stdout, os.Stderr), new: f}
 		ch.new.resume, ch.new.cont = "", false
-		return ch.loop(c.Context())
+		// The program's context ends at the first Ctrl-C; here that only stops an answer.
+		signal.Reset(syscall.SIGTERM)
+		return ch.loop(context.WithoutCancel(c.Context()))
 	})
 	return c
 }
@@ -163,7 +166,7 @@ func (ch *chat) loop(ctx context.Context) error {
 
 // interruptible runs fn so that Ctrl-C stops it and not the program.
 func (ch *chat) interruptible(ctx context.Context, fn func(context.Context) error) error {
-	ctx, stop := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	return fn(ctx)
 }
@@ -199,11 +202,11 @@ func (ch *chat) leave(ctx context.Context) {
 	if !ch.Config.Memory.AutoExtract {
 		return
 	}
-	s, err := ch.Store.Session(context.WithoutCancel(ctx), ch.s.ID)
+	s, err := ch.Store.Session(ctx, ch.s.ID)
 	if err != nil {
 		return
 	}
-	pending, err := ch.Store.Messages(context.WithoutCancel(ctx), s.ID, s.ExtractedSeq)
+	pending, err := ch.Store.Messages(ctx, s.ID, s.ExtractedSeq)
 	if err != nil || len(pending) == 0 {
 		return
 	}
