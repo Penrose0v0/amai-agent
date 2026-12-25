@@ -63,7 +63,7 @@ func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
 		"PATH": filepath.Dir(loc.Node) + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}}
 	script := func(path string) error {
-		if !isFile(path) {
+		if !isFile(path) || !isFile(loc.Node) {
 			return notInstalled(backend)
 		}
 		a.Argv = []string{loc.Node, path}
@@ -75,11 +75,8 @@ func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
 	case backend == "claude":
 		err = script(modulePath(h, "claude", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js"))
 		a.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-		for _, path := range []string{cfg.Executable, loc.Claude} {
-			if isFile(path) {
-				a.Env["CLAUDE_CODE_EXECUTABLE"] = path
-				break
-			}
+		if a.Env["CLAUDE_CODE_EXECUTABLE"] = l.program("claude"); a.Env["CLAUDE_CODE_EXECUTABLE"] == "" {
+			err = notInstalled("claude")
 		}
 	case backend == "codex":
 		err = script(modulePath(h, "codex", "@agentclientprotocol", "codex-acp", "dist", "index.js"))
@@ -103,6 +100,43 @@ func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
 	return a, err
 }
 
+// program is the backend's own command line, or "" if there is none.
+func (l *Layer) program(backend string) string {
+	paths := []string{l.Config.Backends[backend].Executable}
+	switch backend {
+	case "claude":
+		bundled, _ := filepath.Glob(modulePath(l.Home, "claude", "@anthropic-ai", "claude-agent-sdk-*", "claude"))
+		paths = append(append(paths, loadLocated(l.Home).Claude), bundled...)
+	default:
+		paths = append(paths, modulePath(l.Home, backend, ".bin", backend))
+	}
+	for _, path := range paths {
+		if isFile(path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// Login returns the backend's own interactive login. The bundled programs are
+// not on anyone's PATH, so a user could not start it unaided.
+func (l *Layer) Login(ctx context.Context, backend string) (*exec.Cmd, error) {
+	args, ok := map[string][]string{"claude": {"auth", "login"}, "codex": {"login"}, "pi": nil}[backend]
+	if !ok {
+		return nil, fmt.Errorf("do not know how to log in to %q", backend)
+	}
+	program := l.program(backend)
+	if program == "" {
+		return nil, notInstalled(backend)
+	}
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(loadLocated(l.Home).Node)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if backend == "pi" {
+		cmd.Env = append(cmd.Env, "PI_CODING_AGENT_DIR="+l.piDir())
+	}
+	return cmd, nil
+}
+
 func (l *Layer) piWrapper() string { return filepath.Join(l.piDir(), "pi.sh") }
 
 func (l *Layer) writePiWrapper() error {
@@ -110,15 +144,11 @@ func (l *Layer) writePiWrapper() error {
 	if err != nil {
 		return err
 	}
-	pi := l.Config.Backends["pi"].Executable
-	if pi == "" {
-		pi = modulePath(l.Home, "pi", ".bin", "pi")
-	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	if err := os.MkdirAll(l.piDir(), 0o700); err != nil {
 		return err
 	}
-	return home.WriteFile(l.piWrapper(), []byte("#!/bin/sh\nHOME="+quote(userHome)+" exec "+quote(pi)+" \"$@\"\n"), 0o700)
+	return home.WriteFile(l.piWrapper(), []byte("#!/bin/sh\nHOME="+quote(userHome)+" exec "+quote(l.program("pi"))+" \"$@\"\n"), 0o700)
 }
 
 func (l *Layer) piDir() string { return filepath.Join(l.Home.BackendsDir(), "pi") }

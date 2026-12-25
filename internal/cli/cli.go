@@ -58,8 +58,7 @@ func Main(version string) int {
 func explain(err error) string {
 	msg := err.Error()
 	if errors.Is(err, execution.ErrAuth) {
-		msg += "\n  Log in with the backend's own command, then try again:" +
-			"\n    claude: claude auth login   codex: codex login   pi: see docs/backends.md"
+		msg += "\n  log in with `amai-agent login <backend>`, then try again"
 	}
 	return msg
 }
@@ -78,7 +77,7 @@ func newRoot(a *app) *cobra.Command {
 	root.RunE = chat.RunE
 	root.Flags().AddFlagSet(chat.Flags())
 	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(),
-		a.setupCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
+		a.setupCommand(), a.loginCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
 		&cobra.Command{Use: "version", Short: "Print the version", Args: cobra.NoArgs, Run: func(c *cobra.Command, _ []string) {
 			fmt.Fprintln(c.OutOrStdout(), a.version)
 		}})
@@ -411,6 +410,23 @@ func printMemories(out io.Writer, list ...memory.Entry) {
 			pin = ", pinned"
 		}
 		fmt.Fprintf(out, "[%s] (%s, %s%s) %s\n", e.ID, e.Kind, e.Scope, pin, strings.ReplaceAll(e.Text, "\n", "\n    "))
+	}
+}
+
+func (a *app) loginCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "login <backend>",
+		Short: "Log in to a backend with its own login",
+		Long:  "Run the backend's own login. Claude Code and Codex share it with their normal installation.\nPi opens interactively: type /login, then leave with Ctrl-D.",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.with(func(c *cobra.Command, args []string) error {
+			cmd, err := a.layer.Login(c.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			return cmd.Run()
+		}),
 	}
 }
 

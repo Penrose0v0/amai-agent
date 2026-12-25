@@ -2,10 +2,16 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 E2E_HOME := $(CURDIR)/.amai-agent/e2e
 
-.PHONY: build check test e2e release
+.PHONY: build install check test e2e release
+
+PREFIX ?= $(HOME)/.local
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/ ./cmd/...
+
+install: build
+	install -d $(PREFIX)/bin
+	install bin/amai-agent $(PREFIX)/bin/amai-agent
 
 check:
 	test -z "$$(gofmt -l .)"

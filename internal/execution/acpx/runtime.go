@@ -164,6 +164,12 @@ func install(ctx context.Context, h home.Home, node, component string, slim bool
 			return err
 		}
 	}
+	// npm would otherwise leave its cache in the user's home.
+	cache, err := os.MkdirTemp(h.RuntimeDir(), ".npm-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(cache)
 	npm := filepath.Join(filepath.Dir(node), "npm")
 	args := []string{"ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}
 	if slim {
@@ -171,7 +177,8 @@ func install(ctx context.Context, h home.Home, node, component string, slim bool
 	}
 	cmd := exec.CommandContext(ctx, npm, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(node)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "npm_config_cache="+cache,
+		"PATH="+filepath.Dir(node)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("npm ci: %w\n%s", err, tail(out, 2000))
 	}
