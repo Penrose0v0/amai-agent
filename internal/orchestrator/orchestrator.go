@@ -201,6 +201,13 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	}
 
 	scope := a.Scope(dir)
+	var sources []store.Source
+	watch := func(e execution.Event) {
+		if e.Tool != nil && e.Tool.Output != "" {
+			sources = addSources(sources, e.Tool.Name, e.Tool.Output)
+		}
+		emit(e)
+	}
 	var result execution.Result
 	for attempt := 0; ; attempt++ {
 		text, injected, cerr := a.message(ctx, s, scope, native, history, prompt, o.Context)
@@ -210,7 +217,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		result, err = a.Layer.Prompt(ctx, execution.Session{
 			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
 			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
-		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: emit, Approve: o.Approve})
+		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: watch, Approve: o.Approve})
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
 			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}
@@ -229,7 +236,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if err != nil || result.StopReason == "cancelled" {
 		status = store.Interrupted
 	}
-	reply := store.Message{Role: "assistant", Backend: s.Backend, Text: result.Text, Status: status}
+	reply := store.Message{Role: "assistant", Backend: s.Backend, Text: result.Text, Status: status, Sources: sources}
 	serr := a.Store.SetStatus(ctx, s.ID, seq, status)
 	if reply.Seq, native.LastSeq = seq, seq; reply.Text != "" && serr == nil {
 		reply.Seq, serr = a.Store.Append(ctx, s.ID, reply)

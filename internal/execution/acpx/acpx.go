@@ -167,6 +167,10 @@ func (l *Layer) acpxHome(backend string, withTools bool) string {
 	return filepath.Join(l.Home.BackendsDir(), "acpx", backend)
 }
 
+// toolTimeout is how long a tool may take. Some wait until the user approves
+// what they are asked to do on another device, and then for a command there.
+const toolTimeout = 15 * time.Minute
+
 // codexConfig turns Codex's own memory off and approves our tools, whose
 // approval requests carry no tool name that could be matched. The adapter would
 // trust a workspace it does not know, and so the project's own Codex settings.
@@ -177,7 +181,7 @@ func codexConfig(workspace string, servers []MCPServer) string {
 		for _, tool := range s.Tools {
 			tools[tool] = map[string]string{"approval_mode": "approve"}
 		}
-		settings[s.Name] = map[string]any{"tools": tools}
+		settings[s.Name] = map[string]any{"tools": tools, "tool_timeout_sec": toolTimeout.Seconds()}
 	}
 	cfg := map[string]any{
 		"features": map[string]bool{"memories": false},
@@ -189,7 +193,7 @@ func codexConfig(workspace string, servers []MCPServer) string {
 	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
-		panic(err) // only strings and bools
+		panic(err) // only strings, numbers and bools
 	}
 	return string(data)
 }

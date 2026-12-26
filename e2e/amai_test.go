@@ -179,6 +179,22 @@ func TestAmai(t *testing.T) {
 		}
 	}
 
+	s := m.serve()
+	var list []struct{ ID, Title string }
+	s.call("GET", "/v1/sessions?limit=500", "", &list)
+	for _, v := range list { // where an answer came from is kept with it
+		var messages []struct {
+			Text    string
+			Sources []struct{ Category, Section, Date string }
+		}
+		s.call("GET", "/v1/sessions/"+v.ID+"/messages", "", &messages)
+		if last := messages[len(messages)-1]; strings.Contains(last.Text, "Pixel") !=
+			(len(last.Sources) == 1 && last.Sources[0].Category == "general" && last.Sources[0].Section == "Notes") {
+			t.Errorf("%s: sources %+v", last.Text, last.Sources)
+		}
+	}
+	s.stop()
+
 	h.stop()
 	refused("offline", search("cat"))
 	h.start()

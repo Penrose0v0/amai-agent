@@ -68,6 +68,9 @@ type Tool struct {
 	Status string `json:"status,omitempty"` // pending, in_progress, completed or failed
 	// Input is what an MCP tool was called with, whose title does not say it.
 	Input json.RawMessage `json:"input,omitempty"`
+	// Output is what an MCP tool answered. It is not for display: it can be
+	// long, and the answer says what matters.
+	Output string `json:"-"`
 }
 
 type EventType string

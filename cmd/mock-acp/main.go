@@ -259,7 +259,7 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 				Locations: []map[string]string{{"path": rest}}}
 		}
 		ok := s.ask(id, &what)
-		s.finish(id, what, ok)
+		s.finish(id, what, ok, "")
 		if ok {
 			return strings.ToLower(verb) + " allowed"
 		}
@@ -273,11 +273,11 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 		tool, name = name, "mcp__"+srv+"__"+name
 		what := toolCall{Name: name, Title: name, Kind: "other"}
 		if !s.ask(id, &what) {
-			s.finish(id, what, false)
+			s.finish(id, what, false, "")
 			return "tool refused"
 		}
 		out, err := call(ctx, sess, srv, tool, json.RawMessage(args))
-		s.finish(id, what, err == nil)
+		s.finish(id, what, err == nil, out)
 		if err != nil {
 			return "tool error: " + err.Error()
 		}
@@ -296,12 +296,13 @@ type toolCall struct {
 	Locations []map[string]string `json:"locations,omitempty"`
 }
 
-func (s *server) finish(id string, c toolCall, ok bool) {
+func (s *server) finish(id string, c toolCall, ok bool, output string) {
 	status := "failed"
 	if ok {
 		status = "completed"
 	}
-	s.update(id, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": status})
+	s.update(id, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": status,
+		"rawOutput": []map[string]string{{"type": "text", "text": output}}})
 }
 
 func (s *server) ask(id string, c *toolCall) bool {
@@ -313,7 +314,7 @@ func (s *server) ask(id string, c *toolCall) bool {
 	s.waiting[string(reqID)] = ch
 	s.mu.Unlock()
 	c.ID, c.Status = fmt.Sprintf("call-%d", n), "pending"
-	s.update(id, map[string]any{"sessionUpdate": "tool_call", "toolCallId": c.ID, "title": c.Title, "kind": c.Kind, "status": c.Status})
+	s.update(id, map[string]any{"sessionUpdate": "tool_call", "toolCallId": c.ID, "name": c.Name, "title": c.Title, "kind": c.Kind, "status": c.Status})
 	s.send(rpc{ID: reqID, Method: "session/request_permission", Params: raw(map[string]any{
 		"sessionId": id,
 		"toolCall":  c,

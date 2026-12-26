@@ -24,12 +24,16 @@ type fakeLayer struct {
 	reply  func(n int, resume string) (execution.Result, error)
 	exec   string
 	execIn string
+	during func(execution.Turn) // what happens before the answer
 }
 
 func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {
 	resume, text := t.Resume, t.Text
 	f.turns = append(f.turns, t)
 	f.sent, f.names, f.resume = append(f.sent, text), append(f.names, s.Backend+"/"+s.Name), append(f.resume, resume)
+	if f.during != nil {
+		f.during(t)
+	}
 	if f.reply != nil {
 		return f.reply(len(f.sent), resume)
 	}
@@ -320,5 +324,37 @@ func TestScopeFollowsTheRepository(t *testing.T) {
 	ws, err := home.CheckWorkspace(a.Home.Workspace())
 	if err != nil || a.Scope(ws) != memory.Global {
 		t.Errorf("Scope(default workspace) = %q, %v", a.Scope(ws), err)
+	}
+}
+
+func TestAnswersNameTheirSources(t *testing.T) {
+	a, f, s := setup(t)
+	f.during = func(turn execution.Turn) {
+		for _, tool := range []execution.Tool{
+			{Name: "mcp__amai__search_memory", Output: `{"results":[{"kind":"memory","id":"1","category":"work","section":"Atlas","content":"…","date":"2026-12-20","sources":["2026-12-20"]},
+				{"kind":"activity","id":"2","category":"daily","section":"Call","content":"…","date":"2026-12-21"}]}`},
+			{Name: "mcp__amai__search_memory", Output: `{"results":[{"category":"work","section":"Atlas","date":"2026-12-20"}]}`},
+			{Name: "mcp__amai__get_timeline", Output: `{"date":"2026-12-22","exists":true,"entries":[]}`},
+			{Name: "mcp__amai__get_timeline", Output: `{"date":"2026-12-23","exists":false,"entries":[]}`},
+			{Name: "mcp__amai__get_memory", Output: `{"category":"people","sections":[{"name":"Ken"}],"topic":"Ken"}`},
+			{Name: "mcp__amai__get_memory", Output: "This is not available to this client."},
+			{Name: "mcp__other__search_memory", Output: `{"results":[{"category":"spoofed"}]}`},
+		} {
+			turn.Emit(execution.Event{Type: execution.EventToolUpdate, Tool: &tool})
+		}
+	}
+	want := []store.Source{{Category: "work", Section: "Atlas", Date: "2026-12-20"}, {Category: "daily", Section: "Call", Date: "2026-12-21"},
+		{Category: "daily", Date: "2026-12-22"}, {Category: "people", Section: "Ken"}}
+	if got := turn(t, a, s, "what did I do").Sources; !slices.Equal(got, want) {
+		t.Errorf("got %+v", got)
+	}
+	f.during = nil
+	turn(t, a, s, "thanks")
+	list, err := a.Store.Messages(t.Context(), s.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 4 || !slices.Equal(list[1].Sources, want) || list[0].Sources != nil || list[3].Sources != nil {
+		t.Errorf("stored %+v", list)
 	}
 }

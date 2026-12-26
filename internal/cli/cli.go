@@ -124,7 +124,11 @@ func (a *app) open() error {
 			Tools:   mcpserver.Tools,
 		}}
 		if cfg.Amai.Enabled {
-			servers = append(servers, acpx.MCPServer{Name: amai.Name, Command: []string{self, "--home", h.Root, "mcp", "--amai"}, Tools: amai.Tools})
+			tools := amai.Tools
+			if mode, _, _ := home.SplitPermissions(s.Permissions); mode != home.DenyAll { // invalid ones are refused later
+				tools = slices.Concat(tools, amai.DeviceTools)
+			}
+			servers = append(servers, acpx.MCPServer{Name: amai.Name, Command: []string{self, "--home", h.Root, "mcp", "--amai"}, Tools: tools})
 		}
 		return servers
 	}}

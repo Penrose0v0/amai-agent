@@ -85,7 +85,12 @@ CREATE INDEX job_runs_job ON job_runs(job_id, id DESC);
 CREATE UNIQUE INDEX job_runs_active ON job_runs(job_id) WHERE status = 'running';
 `
 
-const schemaVersion = 1
+// migrations lead from one version of the database to the next. Those that were
+// released do not change any more.
+var migrations = []string{
+	schema,
+	"ALTER TABLE messages ADD COLUMN sources TEXT NOT NULL DEFAULT ''", // JSON
+}
 
 type Store struct{ db *sql.DB }
 
@@ -125,15 +130,17 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	switch {
-	case version == schemaVersion:
+	case version == len(migrations):
 		return nil
-	case version > schemaVersion:
-		return fmt.Errorf("database schema %d is newer than this program supports (%d)", version, schemaVersion)
+	case version > len(migrations):
+		return fmt.Errorf("database schema %d is newer than this program supports (%d)", version, len(migrations))
 	}
-	if _, err := tx.Exec(schema); err != nil {
-		return err
+	for _, m := range migrations[version:] {
+		if _, err := tx.Exec(m); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", len(migrations))); err != nil {
 		return err
 	}
 	return tx.Commit()

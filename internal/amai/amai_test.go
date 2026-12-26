@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -19,14 +21,14 @@ import (
 // fakeAmai offers one real tool name and one that must not be passed on.
 func fakeAmai(t *testing.T, token string) *httptest.Server {
 	t.Helper()
-	ts := httptest.NewServer(fakeHandler(token))
+	ts := httptest.NewServer(fakeHandler(token, "search_memory", "delete_everything"))
 	t.Cleanup(ts.Close)
 	return ts
 }
 
-func fakeHandler(token string) http.Handler {
+func fakeHandler(token string, tools ...string) http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "amai", Version: "1"}, nil)
-	for _, name := range []string{"search_memory", "delete_everything"} {
+	for _, name := range tools {
 		mcp.AddTool(srv, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
 			Query string `json:"query"`
 		}) (*mcp.CallToolResult, any, error) {
@@ -47,8 +49,8 @@ func connect(t *testing.T, u *Upstream) *mcp.ClientSession {
 	t.Helper()
 	srv, l := newProxy(""), &link{to: u}
 	t.Cleanup(func() { l.drop(nil) })
-	_, tools := l.offer(t.Context())
-	l.forward(srv, tools)
+	_, tools, _ := l.offer(t.Context())
+	l.forward(srv, nil, tools)
 	here, there := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(t.Context(), there, nil); err != nil {
 		t.Fatal(err)
@@ -84,7 +86,7 @@ func TestProxyForwardsKnownTools(t *testing.T) {
 	if res := call(); !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "not available") {
 		t.Fatalf("after Amai went away: %+v", res)
 	}
-	again := httptest.NewUnstartedServer(fakeHandler("tok"))
+	again := httptest.NewUnstartedServer(fakeHandler("tok", "search_memory"))
 	again.Listener.Close()
 	if again.Listener, err = net.Listen("tcp", amai.Listener.Addr().String()); err != nil {
 		t.Fatal(err)
@@ -93,6 +95,48 @@ func TestProxyForwardsKnownTools(t *testing.T) {
 	t.Cleanup(again.Close)
 	if res := call(); res.IsError {
 		t.Fatalf("after Amai came back: %+v", res.Content[0])
+	}
+}
+
+// The user gives and takes access while a backend is running.
+func TestProxyFollowsWhatIsOffered(t *testing.T) {
+	srv, l := newProxy(""), &link{}
+	here, there := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(t.Context(), there, nil); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan bool, 10)
+	conn, err := mcp.NewClient(&mcp.Implementation{Name: "backend", Version: "1"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { changed <- true },
+	}).Connect(t.Context(), here, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	var names []string
+	for _, offered := range [][]string{{"search_memory"}, {"search_memory", "run_command"}, {"get_timeline", "search_memory"}, nil} {
+		var tools []*mcp.Tool
+		for _, name := range offered {
+			tools = append(tools, &mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}})
+		}
+		names = l.forward(srv, names, tools)
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%v: the backend was not told", offered)
+		}
+		list, err := conn.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, tool := range list.Tools {
+			got = append(got, tool.Name)
+		}
+		slices.Sort(offered)
+		if !slices.Equal(got, offered) {
+			t.Errorf("offered %v, passed on %v", offered, got)
+		}
 	}
 }
 
@@ -113,7 +157,7 @@ func TestProxyIsHealthyWhileAmaiIsOffline(t *testing.T) {
 
 // Amai on another machine signs its certificate itself.
 func TestOnlyTheKnownCertificateIsAccepted(t *testing.T) {
-	ts := httptest.NewTLSServer(fakeHandler("tok"))
+	ts := httptest.NewTLSServer(fakeHandler("tok", "search_memory", "delete_everything"))
 	t.Cleanup(ts.Close)
 	h := home.Home{Root: t.TempDir()}
 	if err := h.Init(); err != nil {

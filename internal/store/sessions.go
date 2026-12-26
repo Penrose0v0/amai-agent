@@ -37,7 +37,15 @@ type Message struct {
 	Backend   string    `json:"backend"`
 	Text      string    `json:"text"`
 	Status    string    `json:"status"`
+	Sources   []Source  `json:"sources,omitempty"` // of an answer
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// Source is a place in the user's personal memory that was read for an answer.
+type Source struct {
+	Category string `json:"category"`
+	Section  string `json:"section,omitempty"`
+	Date     string `json:"date,omitempty"` // YYYY-MM-DD
 }
 
 // Native tracks one backend's own session for a conversation.
@@ -155,14 +163,21 @@ func (s *Store) SetExtracted(ctx context.Context, id string, seq int) error {
 // Append adds a message and returns its sequence number.
 func (s *Store) Append(ctx context.Context, session string, m Message) (int, error) {
 	var seq int
+	var sources []byte
+	if len(m.Sources) > 0 {
+		var err error
+		if sources, err = json.Marshal(m.Sources); err != nil {
+			return 0, err
+		}
+	}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		now := time.Now().Unix()
 		if err := changed(tx.ExecContext(ctx, "UPDATE sessions SET updated_at=? WHERE id=?", now, session)); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `INSERT INTO messages(session_id,seq,role,backend,text,status,created_at)
-			VALUES(?1,(SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE session_id=?1),?2,?3,?4,?5,?6) RETURNING seq`,
-			session, m.Role, m.Backend, m.Text, m.Status, now).Scan(&seq)
+		return tx.QueryRowContext(ctx, `INSERT INTO messages(session_id,seq,role,backend,text,status,sources,created_at)
+			VALUES(?1,(SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE session_id=?1),?2,?3,?4,?5,?6,?7) RETURNING seq`,
+			session, m.Role, m.Backend, m.Text, m.Status, string(sources), now).Scan(&seq)
 	})
 	return seq, err
 }
@@ -174,7 +189,7 @@ func (s *Store) SetStatus(ctx context.Context, session string, seq int, status s
 // Messages returns messages with seq > after, oldest first.
 func (s *Store) Messages(ctx context.Context, session string, after int) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT seq,role,backend,text,status,created_at FROM messages WHERE session_id=? AND seq>? ORDER BY seq", session, after)
+		"SELECT seq,role,backend,text,status,sources,created_at FROM messages WHERE session_id=? AND seq>? ORDER BY seq", session, after)
 	if err != nil {
 		return nil, err
 	}
@@ -182,9 +197,15 @@ func (s *Store) Messages(ctx context.Context, session string, after int) ([]Mess
 	out := []Message{}
 	for rows.Next() {
 		var m Message
+		var sources string
 		var at int64
-		if err := rows.Scan(&m.Seq, &m.Role, &m.Backend, &m.Text, &m.Status, &at); err != nil {
+		if err := rows.Scan(&m.Seq, &m.Role, &m.Backend, &m.Text, &m.Status, &sources, &at); err != nil {
 			return nil, err
+		}
+		if sources != "" {
+			if err := json.Unmarshal([]byte(sources), &m.Sources); err != nil {
+				return nil, err
+			}
 		}
 		m.CreatedAt = fromUnix(at)
 		out = append(out, m)

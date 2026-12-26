@@ -38,6 +38,9 @@ Your long-term memory is kept by Amai Agent and shared by every backend this con
 const amaiText = `
 # Personal memory
 Amai keeps what the user personally did, saw and said on their devices: activity, projects, people, preferences, plans. It is available through the amai MCP tools when it is online. Look there on your own, without being told to and without asking first, whenever an answer depends on the user or on something they came across before, also if they only hint at it ("the paper from yesterday"). What you need may be in either memory: if one has nothing, try the other. Do not copy it into your long-term memory. If the tools are missing or fail, carry on without them.
+
+# The user's devices
+The user may let you use their own devices through Amai: see what is on screen now, open things, run commands, click and type. It is allowed if the amai tools include list_devices. These devices are not the machine you run on; for that one, use your own tools. Take a fresh look when an answer depends on what is on a device now, and act there only as far as the user's request needs it. Amai asks the user to approve some actions, which can take a while; if one is refused or nobody answers, say so instead of trying another way.
 `
 
 // message decides what to send for a prompt. A slash command only works as the

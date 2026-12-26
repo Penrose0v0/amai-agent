@@ -1,6 +1,7 @@
 // Package amai connects the optional Amai integration: the user's personal
-// memory, read through Amai's own MCP server. Amai decides what this client may
-// see; nothing is copied or cached here, and everything else works without it.
+// memory and their devices, through Amai's own MCP server. Amai decides what
+// this client may see and do; nothing is copied or cached here, and everything
+// else works without it.
 package amai
 
 import (
@@ -30,8 +31,14 @@ import (
 // Name of the server as backends see it.
 const Name = "amai"
 
-// Tools of Amai's MCP server, all read-only and safe to approve without asking.
+// Tools of Amai's MCP server for the user's personal memory. They only read and
+// are safe to approve without asking.
 var Tools = []string{"search_memory", "get_timeline", "get_memory", "get_evidence", "search_observations", "get_observation"}
+
+// DeviceTools are for seeing and using the user's devices. Amai offers them to
+// clients that were given access to a device, checks every call, and asks the
+// user where they want to be asked. We do not ask a second time.
+var DeviceTools = []string{"list_devices", "get_current_context", "get_current_screen", "open_on_device", "run_command", "control_screen"}
 
 const (
 	connectTimeout = 3 * time.Second
@@ -149,20 +156,21 @@ func (u *Upstream) Proxy(ctx context.Context) error {
 	defer cancel()
 	l := &link{to: u}
 	defer l.drop(nil)
-	instructions, tools := l.offer(ctx)
+	instructions, offered, _ := l.offer(ctx)
 	srv := newProxy(instructions)
-	l.forward(srv, tools)
+	forwarded := l.forward(srv, nil, offered)
 	var background sync.WaitGroup
 	defer background.Wait()
 	defer cancel()
 	background.Go(func() {
-		for len(tools) == 0 { // Amai may be started, or give access, later
+		for { // Amai may be started later, and the user gives and takes access at any time
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(retryEvery):
-				_, tools = l.offer(ctx)
-				l.forward(srv, tools)
+				if _, offered, ok := l.offer(ctx); ok {
+					forwarded = l.forward(srv, forwarded, offered)
+				}
 			}
 		}
 	})
@@ -206,27 +214,33 @@ func (l *link) drop(broken *mcp.ClientSession) {
 	}
 }
 
-// offer returns what Amai offers, or nothing if it is not available.
-func (l *link) offer(ctx context.Context) (instructions string, tools []*mcp.Tool) {
+// offer returns what Amai offers. It is not ok if Amai is not available.
+func (l *link) offer(ctx context.Context) (instructions string, tools []*mcp.Tool, ok bool) {
 	conn, err := l.get(ctx)
 	if err != nil {
-		slog.Info("amai is not available", "error", err)
-		return "", nil
+		slog.Debug("amai is not available", "error", err)
+		return "", nil, false
 	}
 	list, err := conn.ListTools(ctx, nil)
 	if err != nil {
-		slog.Info("amai offers no tools", "error", err)
+		slog.Debug("amai offers no tools", "error", err)
 		l.drop(conn)
-		return "", nil
+		return "", nil, false
 	}
-	return conn.InitializeResult().Instructions, list.Tools
+	return conn.InitializeResult().Instructions, list.Tools, true
 }
 
-// forward adds the known tools to the proxy, which tells the backend.
-func (l *link) forward(srv *mcp.Server, tools []*mcp.Tool) {
+// forward makes the proxy offer what Amai offers now, as far as we know it. The
+// backend is told about changes. It returns the names of the tools.
+func (l *link) forward(srv *mcp.Server, before []string, tools []*mcp.Tool) []string {
+	var now []string
 	for _, tool := range tools {
-		if !slices.Contains(Tools, tool.Name) {
-			continue // only what is known to be read-only
+		if !slices.Contains(Tools, tool.Name) && !slices.Contains(DeviceTools, tool.Name) {
+			continue
+		}
+		now = append(now, tool.Name)
+		if slices.Contains(before, tool.Name) {
+			continue
 		}
 		// Only what changes nothing is tried again: whether a call got through
 		// before the connection broke is not known.
@@ -239,6 +253,10 @@ func (l *link) forward(srv *mcp.Server, tools []*mcp.Tool) {
 			return res, nil
 		})
 	}
+	if gone := slices.DeleteFunc(slices.Clone(before), func(name string) bool { return slices.Contains(now, name) }); len(gone) > 0 {
+		srv.RemoveTools(gone...)
+	}
+	return now
 }
 
 func (l *link) call(ctx context.Context, p *mcp.CallToolParams, retry bool) (*mcp.CallToolResult, error) {

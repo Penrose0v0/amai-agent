@@ -76,7 +76,7 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | `GET /v1/sessions?limit=` | 会话，最近用过的在前 |
 | `POST /v1/sessions` | 创建：`{"workspace","backend","model","permissions"}`，都可以省略 |
 | `DELETE /v1/sessions/{id}` | 删除会话和其中的消息；执行中返回 `busy` |
-| `GET /v1/sessions/{id}/messages?after=<seq>` | 消息：`{seq,role,backend,text,status,created_at}` |
+| `GET /v1/sessions/{id}/messages?after=<seq>` | 消息：`{seq,role,backend,text,status,created_at}`；回答查过 Amai 时还有 `sources`：`[{category,section,date}]` |
 | `POST /v1/sessions/{id}/backend` | 换后端：`{"backend","model"}` |
 | `POST /v1/sessions/{id}/turns` | 执行一轮并等到结束，字段同上；返回消息。客户端断开就中断，询问交给连着 `stream` 的客户端 |
 | `GET /v1/memory?q=`、`GET /v1/jobs` | 读记忆、定时任务 |

@@ -72,6 +72,7 @@ type message struct {
 			ToolKind   string          `json:"kind"`
 			Title      string          `json:"title"`
 			RawInput   json.RawMessage `json:"rawInput"`
+			RawOutput  json.RawMessage `json:"rawOutput"`
 		} `json:"update"`
 	} `json:"params"`
 	Result struct {
@@ -149,6 +150,9 @@ func (s *stream) update(m message) {
 	case "tool_call", "tool_call_update":
 		tool := execution.Tool{ID: u.ToolCallID, Name: u.ToolName, Title: u.Title, Kind: u.ToolKind, Status: u.Status}
 		s.describeMCP(&tool, u.RawInput)
+		if name := s.tools[tool.ID]; tool.Status == "completed" && strings.HasPrefix(name, "mcp__") {
+			tool.Name, tool.Output = name, resultText(u.RawOutput)
+		}
 		if u.Kind == "tool_call" {
 			s.emit(execution.Event{Type: execution.EventTool, Text: tool.Title, Tool: &tool})
 		} else if tool.Title != "" || tool.Status != "" || tool.Input != nil { // and not only its output
@@ -181,4 +185,25 @@ func (s *stream) describeMCP(tool *execution.Tool, input json.RawMessage) {
 	if len(input) > len("{}") && len(input) <= maxToolInput {
 		tool.Input = input
 	}
+}
+
+// resultText is the text of an MCP tool's result. Claude Code reports the
+// content alone, and Codex the whole result.
+func resultText(output json.RawMessage) string {
+	var codex struct {
+		Result struct{ Content json.RawMessage }
+	}
+	if json.Unmarshal(output, &codex) == nil && codex.Result.Content != nil {
+		output = codex.Result.Content
+	}
+	var text string
+	if json.Unmarshal(output, &text) == nil {
+		return text
+	}
+	var blocks []struct{ Text string }
+	_ = json.Unmarshal(output, &blocks) // anything else has no text for us
+	for _, b := range blocks {
+		text += b.Text
+	}
+	return text
 }

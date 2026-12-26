@@ -80,6 +80,29 @@ func TestToolCalls(t *testing.T) {
 	}
 }
 
+func TestResultsOfMCPTools(t *testing.T) {
+	_, events, err := play(t, "", `
+{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"claude","name":"mcp__amai__get_memory"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"claude","status":"completed","rawOutput":[{"type":"text","text":"{\"a\":"},{"type":"text","text":"1}"}]}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"codex","rawInput":{"server":"amai","tool":"get_memory","arguments":{}}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"codex","status":"completed","rawOutput":{"result":{"content":[{"type":"text","text":"{}"}],"structuredContent":null},"error":null}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"bash","name":"Bash"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"bash","status":"completed","rawOutput":"files"}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range events {
+		if e.Type == execution.EventToolUpdate {
+			got = append(got, e.Tool.ID+" "+e.Tool.Name+" "+e.Tool.Output)
+		}
+	}
+	if want := []string{`claude mcp__amai__get_memory {"a":1}`, "codex mcp__amai__get_memory {}", "bash  "}; !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestPromptInput(t *testing.T) {
 	if got := promptInput(execution.Turn{Text: "hi"}); got != "hi" {
 		t.Errorf("plain text: %s", got)
