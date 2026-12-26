@@ -102,6 +102,27 @@ func (a *Agent) SwitchBackend(ctx context.Context, s store.Session, backend, mod
 	return s, a.Store.UpdateSession(ctx, s)
 }
 
+// DeleteSession removes a session that nobody is using.
+func (a *Agent) DeleteSession(ctx context.Context, id string) error {
+	lock, err := a.lock(id)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	return a.Store.DeleteSession(ctx, id)
+}
+
+// lock keeps other processes and requests out of a session.
+func (a *Agent) lock(sessionID string) (*flock.Flock, error) {
+	lock := flock.New(filepath.Join(a.Home.RunDir(), "session-"+sessionID+".lock"))
+	if ok, err := lock.TryLock(); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, ErrBusy
+	}
+	return lock, nil
+}
+
 // TurnOptions say who is watching a turn. The zero value is an unattended turn.
 type TurnOptions struct {
 	Emit    func(execution.Event)
@@ -126,11 +147,9 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if emit == nil {
 		emit = func(execution.Event) {}
 	}
-	lock := flock.New(filepath.Join(a.Home.RunDir(), "session-"+sessionID+".lock"))
-	if ok, err := lock.TryLock(); err != nil {
+	lock, err := a.lock(sessionID)
+	if err != nil {
 		return none, err
-	} else if !ok {
-		return none, ErrBusy
 	}
 	defer lock.Unlock()
 

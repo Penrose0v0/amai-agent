@@ -55,17 +55,18 @@ amai-agent service install
 
 ## 连接另一台机器上的 Amai
 
-需要 Amai 0.5.0 以上。Agent 这台机器不用装 Amai，只要它的 `amai-hub` 程序，用来把请求经 TLS 转发给 Hub，不在这里运行 Hub。Amai 那边的说明以它的 `docs/mcp.md` 为准。
+最省事的是在 Amai App 的「设置 → Agent」里连接这个 Agent，App 会签发令牌并写好下面的配置。手工做需要 Amai 0.5.0 以上，说明以它的 `docs/mcp.md` 为准：
 
 1. 在 Hub 那台机器的 Amai 里：「设置 → 设备」允许其他设备连接，只选覆盖网络（例如 Tailscale）的地址；「设置 → 隐私」为这台机器单独添加授权，例如 `amai-agent-air`，选择范围和等级。
 2. 用 `amai-hub mcp-token issue --client amai-agent-air --out <文件>` 签发令牌，经可信的途径放到这台机器的 `~/.amai-agent/credentials/amai.token`，权限 0600，删掉原来那份。证书指纹在 `amai-hub pair` 的输出里。
-3. 把 `amai-hub` 放到这台机器的 `~/.local/bin`，写 `config.toml`：
+3. 写 `config.toml`：
 
 ```toml
 [amai]
 enabled = true
-command = ["/Users/USER/.local/bin/amai-hub", "mcp", "--url", "https://<Hub 的地址>:47800/mcp",
-  "--fingerprint", "<证书指纹>", "--token-file", "/Users/USER/.amai-agent/credentials/amai.token"]
+url = "https://<Hub 的地址>:47800/mcp"
+fingerprint = "<证书指纹>"
+token_file = "amai.token"
 ```
 
 4. `amai-agent doctor` 显示 Amai 的工具。
@@ -89,7 +90,16 @@ WantedBy=default.target
 
 ## 从其他设备访问
 
-接口默认只监听本机，没有 TLS。推荐 SSH 转发：`ssh -L 7717:127.0.0.1:7717 <主机>`。若要改 `[server] listen`，放在可信网络或反向代理之后。令牌等同于在这台机器上执行命令的权限。
+在 `config.toml` 里打开第二个地址，然后重新启动服务：
+
+```toml
+[server]
+remote = "0.0.0.0:7718"
+```
+
+它只经 TLS 提供，只接受配对过的客户端。在 Amai App 里填这台机器的地址，这台机器会显示一个码，输入后完成。没有屏幕时用 `amai-agent clients pair` 看码。撤销用 `amai-agent clients rm`。
+
+尽量只在可信网络或 Tailscale 这样的覆盖网络里开放，可以把地址写成那个网络的地址。配对过的设备等同于能在这台机器上执行命令。`listen` 只能是本机地址，没有加密，不能对外开放。
 
 ## 容器
 

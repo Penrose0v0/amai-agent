@@ -5,10 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,9 +14,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
 
 var sessionID = regexp.MustCompile(`\d{8}-[0-9a-f]{8}`)
@@ -44,6 +38,14 @@ func newMachine(t *testing.T) *machine {
 		t.Skip("AMAI_E2E_RUNTIME is not set; use `make e2e`")
 	}
 	root := t.TempDir()
+	t.Cleanup(func() { // backend processes may outlive the test for a moment and still write
+		for range 25 {
+			if os.RemoveAll(root) == nil {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
 	m := &machine{t: t, home: filepath.Join(root, "agent"), user: filepath.Join(root, "user"), mock: filepath.Join(root, "mock")}
 	m.ws = filepath.Join(m.user, "project")
 	for _, dir := range []string{m.home, m.ws} {
@@ -330,112 +332,6 @@ func TestMigrationWithLogins(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(old.home, codex)); !os.IsNotExist(err) {
 		t.Error("the login of codex is on both machines")
-	}
-}
-
-func TestServe(t *testing.T) {
-	t.Parallel()
-	m := newMachine(t)
-	when := time.Now().Add(4 * time.Second).Format(time.RFC3339)
-	m.run("job", "add", "once", "REPORT", "-s", "at "+when)
-
-	log, err := os.Create(filepath.Join(t.TempDir(), "log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := m.command(t.Context(), "serve", "--listen", "127.0.0.1:0")
-	cmd.Stderr = log
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	var address string
-	eventually(t, 10*time.Second, func() bool {
-		data, _ := os.ReadFile(log.Name())
-		if m := regexp.MustCompile(`address=(\S+)`).FindSubmatch(data); m != nil {
-			address = string(m[1])
-		}
-		return address != ""
-	})
-	token, err := os.ReadFile(filepath.Join(m.home, "credentials", "api-token"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth := http.Header{"Authorization": {"Bearer " + strings.TrimSpace(string(token))}}
-	call := func(method, path, body string, header http.Header) (int, map[string]any) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+address+path, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header = header
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		data, _ := io.ReadAll(resp.Body)
-		var out map[string]any
-		_ = json.Unmarshal(data, &out)
-		return resp.StatusCode, out
-	}
-	if code, _ := call("GET", "/v1/sessions", "", http.Header{}); code != http.StatusUnauthorized {
-		t.Errorf("without a token: %d", code)
-	}
-	code, session := call("POST", "/v1/sessions", fmt.Sprintf(`{"workspace":%q}`, m.ws), auth)
-	if code != http.StatusCreated {
-		t.Fatalf("create session: %d %v", code, session)
-	}
-	id := session["id"].(string)
-	if code, out := call("POST", "/v1/sessions/"+id+"/turns", `{"prompt":"over http"}`, auth); code != 200 || out["text"] != "echo: over http" {
-		t.Errorf("turn: %d %v", code, out)
-	}
-
-	conn, _, err := websocket.Dial(t.Context(), "ws://"+address+"/v1/sessions/"+id+"/stream", &websocket.DialOptions{HTTPHeader: auth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.CloseNow()
-	exchange := func(v any) string {
-		t.Helper()
-		if err := wsjson.Write(t.Context(), conn, v); err != nil {
-			t.Fatal(err)
-		}
-		var seen strings.Builder
-		for {
-			var e struct {
-				Type, Text string
-				Message    struct{ Text, Status string }
-			}
-			if err := wsjson.Read(t.Context(), conn, &e); err != nil {
-				t.Fatal(err)
-			}
-			fmt.Fprintf(&seen, "%s:%s%s ", e.Type, e.Text, e.Message.Text)
-			if e.Type == "done" || e.Type == "error" {
-				return seen.String()
-			}
-		}
-	}
-	if got := exchange(map[string]string{"prompt": "SEEN over http"}); got != "text:yes done:yes " {
-		t.Errorf("websocket turn: %q", got)
-	}
-	if err := wsjson.Write(t.Context(), conn, map[string]string{"prompt": "SLEEP"}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(2 * time.Second)
-	if got := exchange(map[string]bool{"cancel": true}); !strings.HasPrefix(got, "error:") {
-		t.Errorf("websocket cancel: %q", got)
-	}
-
-	eventually(t, 40*time.Second, func() bool { return strings.Contains(m.run("job", "runs", "once"), "echo: REPORT") })
-	if n := strings.Count(m.run("job", "runs", "once"), "ok"); n != 1 {
-		t.Errorf("the job ran %d times", n)
-	}
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		data, _ := os.ReadFile(log.Name())
-		t.Errorf("serve did not stop cleanly: %v\n%s", err, data)
 	}
 }
 

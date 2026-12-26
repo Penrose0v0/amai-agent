@@ -75,45 +75,74 @@ func (a *app) serveCommand() *cobra.Command {
 		Short: "Run scheduled jobs and the HTTP/WebSocket API",
 		Args:  cobra.NoArgs,
 	}
-	c.Flags().StringVar(&listen, "listen", "", `address of the API, or "off" (default from config)`)
+	c.Flags().StringVar(&listen, "listen", "", `address of the API on this machine, or "off" (default from config)`)
 	c.RunE = a.with(func(c *cobra.Command, _ []string) error {
 		unlock, err := a.lockService()
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		if listen == "" {
-			listen = a.Config.Server.Listen
-		}
-		ctx, cancel := context.WithCancelCause(c.Context())
-		defer cancel(nil)
-		var wg sync.WaitGroup
-		if listen != "off" {
-			token, err := server.Token(a.Home)
-			if err != nil {
+		for {
+			err := a.serve(c.Context(), listen)
+			if !errors.Is(err, server.ErrRestart) {
+				slog.Info("stopped")
 				return err
 			}
-			ln, err := net.Listen("tcp", listen)
-			if err != nil {
+			slog.Info("starting over with new settings")
+			a.close()
+			if err := a.open(); err != nil {
 				return err
 			}
-			slog.Info("api listening", "address", ln.Addr().String(), "token_file", filepath.Join(a.Home.CredentialsDir(), "api-token"))
-			wg.Go(func() {
-				if err := server.Serve(ctx, a.Agent, a.version, token, ln); err != nil {
-					cancel(err)
-				}
-			})
 		}
-		slog.Info("scheduler running", "home", a.Home.Root)
-		err = a.scheduler().Serve(ctx)
-		wg.Wait()
-		if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
-			err = errors.Join(err, cause)
-		}
-		slog.Info("stopped")
-		return err
 	})
 	return c
+}
+
+// serve runs jobs and answers clients until ctx ends or the settings change.
+func (a *app) serve(ctx context.Context, listen string) error {
+	if listen == "" {
+		listen = a.Config.Server.Listen
+	}
+	if err := home.CheckListen(listen); err != nil {
+		return err
+	}
+	var local, remote net.Listener
+	var err error
+	if listen != "off" {
+		if local, err = net.Listen("tcp", listen); err != nil {
+			return err
+		}
+		slog.Info("api listening", "address", local.Addr().String(), "token_file", filepath.Join(a.Home.CredentialsDir(), "api-token"))
+	}
+	if address := a.Config.Server.Remote; address != "" {
+		if remote, err = net.Listen("tcp", address); err != nil {
+			// The rest does not depend on it, and the address may be back later.
+			slog.Error("not reachable from other devices", "error", err)
+		} else {
+			slog.Info("listening for paired clients", "remote", remote.Addr().String())
+		}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	if local != nil || remote != nil {
+		srv := &server.Server{Agent: a.Agent, Backends: a.layer, Version: a.version, Machine: machineName()}
+		if s, err := newLaunchAgent(a.Home); err == nil && os.Getenv("XPC_SERVICE_NAME") == s.label {
+			srv.ShowCode = showCode
+		}
+		wg.Go(func() {
+			if err := srv.Serve(ctx, local, remote); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	slog.Info("scheduler running", "home", a.Home.Root)
+	err = a.scheduler().Serve(ctx)
+	wg.Wait()
+	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+		err = errors.Join(err, cause)
+	}
+	return err
 }
 
 func (a *app) jobCommand() *cobra.Command {

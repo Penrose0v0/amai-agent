@@ -61,7 +61,7 @@ amai-agent run -y "修好测试"       # 允许一切，不询问
 | `/sessions`、`/resume <id>`、`/new` | 管理会话 |
 | 其他，如 `/compact` | 原样交给后端 |
 
-**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。没有终端时（管道、定时任务、HTTP）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。项目和你自己的 Claude Code 设置（允许规则、hooks、MCP、插件）在这里都不生效，权限只由 Amai Agent 决定。这是确认，不是沙箱。
+**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。没有人能回答时（管道、定时任务、没有客户端连着）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。项目和你自己的 Claude Code 设置（允许规则、hooks、MCP、插件）在这里都不生效，权限只由 Amai Agent 决定。这是确认，不是沙箱。
 
 **记忆**：Agent 会自己检索和写入；聊天退出时还会从对话里提取值得长期保留的内容（调用一次模型，Ctrl-C 可跳过，`[memory] auto_extract = false` 关闭）。
 
@@ -126,15 +126,7 @@ curl -H "Authorization: Bearer $T" $U/sessions -d '{"workspace":"/path/to/projec
 curl -H "Authorization: Bearer $T" $U/sessions/<id>/turns -d '{"prompt":"你好"}'
 ```
 
-| 接口 | 作用 |
-|---|---|
-| `GET /healthz` | 存活检查，不需要令牌 |
-| `GET、POST /v1/sessions` | 列出、创建会话 |
-| `GET /v1/sessions/{id}/messages?after=<seq>` | 读消息 |
-| `POST /v1/sessions/{id}/backend` | 换后端：`{"backend":"codex","model":""}` |
-| `POST /v1/sessions/{id}/turns` | 执行一轮，返回完整回答 |
-| `GET /v1/sessions/{id}/stream` | WebSocket：发 `{"prompt":"…"}` 或 `{"cancel":true}`，收事件，以 `done` 或 `error` 结束 |
-| `GET /v1/memory?q=<关键词>`、`GET /v1/jobs` | 读记忆、任务 |
+完整的接口、流式对话、审批，以及让其他设备连接的办法，见 [docs/api.md](docs/api.md)。
 
 ## 开发
 

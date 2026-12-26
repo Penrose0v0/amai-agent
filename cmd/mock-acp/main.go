@@ -10,10 +10,12 @@
 //	EDIT [path]          asks permission to edit a file, reports the decision
 //	READ <path>          asks permission to read a file, reports the decision
 //	RUN <command>        asks permission to run a command, reports the decision
+//	LOOK                 names the images that came with the prompt
 //	SLEEP                waits until cancelled
 //	anything else        is echoed
 //
 // A memory extraction prompt is answered with one memory per "REMEMBER <text>".
+// Started as "two", it is an agent that does not take images.
 package main
 
 import (
@@ -26,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -122,17 +125,20 @@ func raw(v any) json.RawMessage {
 
 func (s *server) dispatch(m rpc) {
 	var p struct {
-		SessionID  string                  `json:"sessionId"`
-		Cwd        string                  `json:"cwd"`
-		MCPServers []mcpServer             `json:"mcpServers"`
-		Prompt     []struct{ Text string } `json:"prompt"`
+		SessionID  string      `json:"sessionId"`
+		Cwd        string      `json:"cwd"`
+		MCPServers []mcpServer `json:"mcpServers"`
+		Prompt     []struct {
+			Text, MimeType string
+			Data           []byte
+		} `json:"prompt"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
 	reply := func(v any) { s.send(rpc{ID: m.ID, Result: raw(v)}) }
 	switch m.Method {
 	case "initialize":
 		reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "mock-acp", "version": "1"},
-			"agentCapabilities": map[string]any{"loadSession": true}})
+			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]bool{"image": !slices.Contains(os.Args, "two")}}})
 	case "session/new":
 		id := rand.Text()
 		s.mu.Lock()
@@ -160,8 +166,12 @@ func (s *server) dispatch(m rpc) {
 		s.mu.Unlock()
 	case "session/prompt":
 		var text strings.Builder
+		var images []string
 		for _, block := range p.Prompt {
 			text.WriteString(block.Text)
+			if block.MimeType != "" {
+				images = append(images, fmt.Sprintf("%s of %d bytes", block.MimeType, len(block.Data)))
+			}
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -169,7 +179,7 @@ func (s *server) dispatch(m rpc) {
 		sess := s.sessions[p.SessionID]
 		sess.cancel = cancel
 		s.mu.Unlock()
-		answer := s.act(ctx, p.SessionID, sess, text.String())
+		answer := s.act(ctx, p.SessionID, sess, text.String(), images)
 		s.mu.Lock()
 		sess.Prompts = append(sess.Prompts, text.String())
 		s.mu.Unlock()
@@ -211,7 +221,7 @@ func (s *server) say(id, text string) {
 
 var remember = regexp.MustCompile(`REMEMBER ([^\n"\\]+)`)
 
-func (s *server) act(ctx context.Context, id string, sess *session, prompt string) string {
+func (s *server) act(ctx context.Context, id string, sess *session, prompt string, images []string) string {
 	if strings.Contains(prompt, "<amai-agent-extract>") {
 		items := []map[string]string{}
 		for _, m := range remember.FindAllStringSubmatch(prompt, -1) {
@@ -234,6 +244,8 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 	case "SLEEP":
 		<-ctx.Done()
 		return ""
+	case "LOOK":
+		return "sees " + strings.Join(images, ", ")
 	case "EDIT", "READ", "RUN":
 		what := toolCall{Name: "Bash", Title: rest, Kind: "execute", RawInput: map[string]any{"command": rest}}
 		if verb != "RUN" {
@@ -246,7 +258,9 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 			what = toolCall{Name: verb, Title: verb + " " + filepath.Base(rest), Kind: strings.ToLower(verb), RawInput: map[string]any{"file_path": rest},
 				Locations: []map[string]string{{"path": rest}}}
 		}
-		if s.ask(id, what) {
+		ok := s.ask(id, &what)
+		s.finish(id, what, ok)
+		if ok {
 			return strings.ToLower(verb) + " allowed"
 		}
 		return strings.ToLower(verb) + " refused"
@@ -257,10 +271,13 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 			srv, name = "amai-agent", tool
 		}
 		tool, name = name, "mcp__"+srv+"__"+name
-		if !s.ask(id, toolCall{Name: name, Title: name, Kind: "other"}) {
+		what := toolCall{Name: name, Title: name, Kind: "other"}
+		if !s.ask(id, &what) {
+			s.finish(id, what, false)
 			return "tool refused"
 		}
 		out, err := call(ctx, sess, srv, tool, json.RawMessage(args))
+		s.finish(id, what, err == nil)
 		if err != nil {
 			return "tool error: " + err.Error()
 		}
@@ -279,7 +296,15 @@ type toolCall struct {
 	Locations []map[string]string `json:"locations,omitempty"`
 }
 
-func (s *server) ask(id string, c toolCall) bool {
+func (s *server) finish(id string, c toolCall, ok bool) {
+	status := "failed"
+	if ok {
+		status = "completed"
+	}
+	s.update(id, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": status})
+}
+
+func (s *server) ask(id string, c *toolCall) bool {
 	s.mu.Lock()
 	s.nextID++
 	n := s.nextID
