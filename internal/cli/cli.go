@@ -70,6 +70,7 @@ func newRoot(a *app) *cobra.Command {
 		Use:           "amai-agent",
 		Short:         "A light, portable runtime for your personal agent",
 		Long:          "Amai Agent runs Claude Code, Codex or Pi as one agent, with its own sessions, memory and schedule.\nWithout a command it starts a chat in the current directory.",
+		Version:       a.version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,

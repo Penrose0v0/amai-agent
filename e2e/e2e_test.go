@@ -278,7 +278,7 @@ func TestMigrationWithLogins(t *testing.T) {
 	t.Parallel()
 	old := newMachine(t)
 	old.run("run", "the code word is zebra")
-	token := "sk-ant-oat01-" + strings.Repeat("x", 40)
+	token := "sk-ant-oat01-" + strings.Repeat("x", 95)
 	login := old.command(t.Context(), "login", "claude")
 	login.Stdin = strings.NewReader(token + "\n")
 	if out, err := login.CombinedOutput(); err != nil {

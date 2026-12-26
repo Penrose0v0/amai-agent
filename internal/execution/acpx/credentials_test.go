@@ -22,12 +22,12 @@ func TestOwnLogins(t *testing.T) {
 	if env, err := l.sessionEnv(s, nil); err != nil || env != nil {
 		t.Fatalf("%v, %v", env, err)
 	}
-	for _, bad := range []string{"", "sk-ant-api03-" + strings.Repeat("a", 40), "sk-ant-oat01-short", "Token: x"} {
+	for _, bad := range []string{"", "sk-ant-api03-" + strings.Repeat("a", 40), "sk-ant-oat01-" + strings.Repeat("a", 60), "Token: x"} {
 		if err := SaveClaudeToken(h, bad); err == nil || bad != "" && strings.Contains(err.Error(), bad) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
-	token := "sk-ant-oat01-" + strings.Repeat("a", 40)
+	token := "sk-ant-oat01-" + strings.Repeat("a", 95)
 	if err := SaveClaudeToken(h, " "+token[:30]+"\n"+token[30:]+"\n"); err != nil { // as a terminal wraps it
 		t.Fatal(err)
 	}

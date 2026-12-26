@@ -26,13 +26,13 @@ const (
 	CodexLogin = "backends/codex/auth.json"
 )
 
-var claudeTokenPattern = regexp.MustCompile(`^sk-ant-oat[0-9]{2}-[A-Za-z0-9_-]{20,}$`)
+var claudeTokenPattern = regexp.MustCompile(`^sk-ant-oat[0-9]{2}-[A-Za-z0-9_-]{80,}$`) // about 95; a shorter one was cut off
 
 // SaveClaudeToken keeps a token from `claude setup-token` for this data root.
 func SaveClaudeToken(h home.Home, token string) error {
 	token = strings.Join(strings.Fields(token), "") // a terminal may have wrapped it
 	if !claudeTokenPattern.MatchString(token) {
-		return errors.New("that is not a token from `claude setup-token`, which starts with sk-ant-oat")
+		return errors.New("that is not a complete token from `claude setup-token`; it starts with sk-ant-oat and must be pasted as one line")
 	}
 	return home.WriteFile(filepath.Join(h.Root, ClaudeToken), []byte(token+"\n"), 0o600)
 }
