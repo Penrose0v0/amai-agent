@@ -114,6 +114,22 @@ func (h *hub) remember(category, text, level string) {
 		"sourceDays": []string{"2026-12-20"}, "privacyLevel": "PRIVACY_LEVEL_" + level})
 }
 
+// background makes the collection large enough for Amai's keyword ranking to
+// mean something: with one or two entries every word is equally common.
+func (h *hub) background() {
+	h.t.Helper()
+	for _, text := range []string{
+		"The user cycles to the office when the weather is dry", "The user prefers window seats on trains",
+		"The user studied architecture before switching to software", "The user's sister lives in Lyon",
+		"The user drinks green tea in the morning", "The user reads science fiction before going to sleep",
+		"The user plays the cello in an amateur orchestra", "The user moved to a flat near the river in 2021",
+		"The user is learning Portuguese", "The user buys vegetables at the Saturday market",
+		"The user keeps a paper notebook for sketches", "The user's bicycle has a blue frame",
+	} {
+		h.remember("general", text, "L1")
+	}
+}
+
 func (h *hub) grant(scope, level string) {
 	h.t.Helper()
 	h.call("PrivacyService/SetGrant", map[string]any{"principal": "external:mcp:amai-agent", "scope": scope, "maxLevel": "PRIVACY_LEVEL_" + level})
