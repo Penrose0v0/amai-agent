@@ -98,6 +98,26 @@ func (a *app) serveCommand() *cobra.Command {
 	return c
 }
 
+// listenWhenThere waits until address belongs to this machine: when that starts,
+// a VPN comes up later than the service.
+func listenWhenThere(ctx context.Context, address string, every time.Duration) net.Listener {
+	for logged := false; ; logged = true {
+		ln, err := net.Listen("tcp", address)
+		if err == nil {
+			slog.Info("listening for paired clients", "remote", ln.Addr().String())
+			return ln
+		}
+		if !logged {
+			slog.Error("not reachable from other devices yet", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(every):
+		}
+	}
+}
+
 // serve runs jobs and answers clients until ctx ends or the settings change.
 func (a *app) serve(ctx context.Context, listen string) error {
 	if listen == "" {
@@ -106,7 +126,8 @@ func (a *app) serve(ctx context.Context, listen string) error {
 	if err := home.CheckListen(listen); err != nil {
 		return err
 	}
-	var local, remote net.Listener
+	var local net.Listener
+	var remote func(context.Context) net.Listener
 	var err error
 	if listen != "off" {
 		if local, err = net.Listen("tcp", listen); err != nil {
@@ -115,12 +136,7 @@ func (a *app) serve(ctx context.Context, listen string) error {
 		slog.Info("api listening", "address", local.Addr().String(), "token_file", filepath.Join(a.Home.CredentialsDir(), "api-token"))
 	}
 	if address := a.Config.Server.Remote; address != "" {
-		if remote, err = net.Listen("tcp", address); err != nil {
-			// The rest does not depend on it, and the address may be back later.
-			slog.Error("not reachable from other devices", "error", err)
-		} else {
-			slog.Info("listening for paired clients", "remote", remote.Addr().String())
-		}
+		remote = func(ctx context.Context) net.Listener { return listenWhenThere(ctx, address, 5*time.Second) }
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

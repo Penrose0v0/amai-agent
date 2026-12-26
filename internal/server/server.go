@@ -70,8 +70,9 @@ type Server struct {
 var ErrRestart = errors.New("the settings have changed")
 
 // Serve answers requests on this machine (local) and over TLS from other
-// devices (remote). Either listener may be nil.
-func (v *Server) Serve(ctx context.Context, local, remote net.Listener) error {
+// devices. Either may be nil. remote waits for its address if it has to, and
+// returns nil when ctx ends.
+func (v *Server) Serve(ctx context.Context, local net.Listener, remote func(context.Context) net.Listener) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	token, err := Token(v.Agent.Home)
@@ -93,9 +94,6 @@ func (v *Server) Serve(ctx context.Context, local, remote net.Listener) error {
 
 	var wg sync.WaitGroup
 	serve := func(ln net.Listener, h http.Handler) {
-		if ln == nil {
-			return
-		}
 		srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
 			BaseContext: func(net.Listener) context.Context { return ctx }} // connections end with the server
 		wg.Go(func() {
@@ -112,11 +110,16 @@ func (v *Server) Serve(ctx context.Context, local, remote net.Listener) error {
 			}
 		})
 	}
-	serve(local, s.handler(false))
-	if remote != nil {
-		remote = tls.NewListener(remote, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}})
+	if local != nil {
+		serve(local, s.handler(false))
 	}
-	serve(remote, s.handler(true))
+	if remote != nil {
+		wg.Go(func() {
+			if ln := remote(ctx); ln != nil {
+				serve(tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}), s.handler(true))
+			}
+		})
+	}
 	wg.Go(func() { s.remember(ctx, time.Minute, 10*time.Minute) })
 	<-ctx.Done()
 	wg.Wait()

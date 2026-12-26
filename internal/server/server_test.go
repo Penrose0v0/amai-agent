@@ -123,7 +123,7 @@ func start(t *testing.T) *fixture {
 	f.stop = stop
 	srv := &Server{Agent: f.agent, Backends: fakeBackends{}, Version: "test", Machine: "Test Mac",
 		ShowCode: func(_ context.Context, name, code string) bool { f.codes <- code; return name == "refuse me" }}
-	go func() { f.ended <- srv.Serve(ctx, local, remote) }()
+	go func() { f.ended <- srv.Serve(ctx, local, func(context.Context) net.Listener { return remote }) }()
 	t.Cleanup(func() { stop(); <-f.ended; f.ended <- nil; mem.Close(); st.Close() })
 	return f
 }
