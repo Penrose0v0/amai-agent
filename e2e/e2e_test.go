@@ -401,3 +401,24 @@ func (m *machine) appendConfig(text string) {
 		m.t.Fatal(err)
 	}
 }
+
+// A program that is killed cannot cancel its turn. The backend has to notice, or
+// it works on unseen and blocks the session.
+func TestKilledDuringATurn(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.run("run", "remember zebra")
+	cmd := m.command(t.Context(), "run", "-c", "SLEEP")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	cmd.Process.Kill()
+	cmd.Wait()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	out, err := m.command(ctx, "run", "-c", "SEEN remember zebra").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "yes" {
+		t.Errorf("the session is blocked: %s %v", out, err)
+	}
+}

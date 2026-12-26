@@ -38,6 +38,7 @@ type gate struct {
 
 // permissionRequest is the part of ACP's session/request_permission we use.
 type permissionRequest struct {
+	Watch    bool `json:"watch"` // not a request: the relay wants to notice when this process ends
 	ToolCall struct {
 		Name      string         `json:"name"`
 		Title     string         `json:"title"`
@@ -130,6 +131,10 @@ func (g *gate) serve(ctx context.Context, conn net.Conn) {
 		_, _ = io.Copy(io.Discard, conn)
 		cancel()
 	}()
+	if req.Watch {
+		<-ctx.Done()
+		return
+	}
 	_ = json.NewEncoder(conn).Encode(g.decide(ctx, req)) // a relay that is gone has already refused
 }
 

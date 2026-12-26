@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,7 +160,7 @@ func newWire(t *testing.T, gate string) *wire {
 	agentIn, asAgent := io.Pipe()
 	toACPX, acpxOut := io.Pipe()
 	toAgent, agentOut := io.Pipe()
-	r := &relay{gate: gate, agent: agentOut, acpx: acpxOut, open: map[string]context.CancelFunc{}}
+	r := &relay{gate: gate, agent: agentOut, acpx: acpxOut, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go r.fromACPX(acpxIn)
 	go r.fromAgent(agentIn)
 	t.Cleanup(func() {

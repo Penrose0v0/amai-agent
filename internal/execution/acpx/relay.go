@@ -41,9 +41,10 @@ type relay struct {
 	agent   io.Writer
 	acpx    io.Writer
 
-	mu   sync.Mutex
-	open map[string]context.CancelFunc // permission requests being decided, by id
-	wg   sync.WaitGroup
+	mu    sync.Mutex
+	open  map[string]context.CancelFunc // permission requests being decided, by id
+	turns map[string]net.Conn           // to the gate, for prompts being answered, by id
+	wg    sync.WaitGroup
 }
 
 // Relay runs an agent and relays its messages until either side is finished.
@@ -64,7 +65,7 @@ func Relay(argv []string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	r := &relay{gate: os.Getenv(gateVar), agent: stdin, acpx: os.Stdout, open: map[string]context.CancelFunc{}}
+	r := &relay{gate: os.Getenv(gateVar), agent: stdin, acpx: os.Stdout, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go func() {
 		r.fromACPX(os.Stdin)
 		stdin.Close() // ends the agent; so does our own death, whatever the cause
@@ -96,8 +97,13 @@ func (r *relay) toAgent(line []byte) error {
 func (r *relay) fromACPX(in io.Reader) {
 	eachLine(in, func(line []byte) error {
 		var m rpcLine
-		if json.Unmarshal(line, &m) == nil && m.Method == "session/cancel" {
-			r.withdraw("") // the client has to answer open requests itself
+		if json.Unmarshal(line, &m) == nil {
+			switch m.Method {
+			case "session/cancel":
+				r.withdraw("") // the client has to answer open requests itself
+			case "session/prompt":
+				r.attend(m)
+			}
 		}
 		return r.toAgent(line)
 	})
@@ -110,6 +116,8 @@ func (r *relay) fromAgent(in io.Reader) {
 		var m rpcLine
 		if json.Unmarshal(line, &m) == nil {
 			switch m.Method {
+			case "":
+				r.finish(string(m.ID))
 			case "session/request_permission":
 				r.decide(m)
 				return nil
@@ -139,6 +147,48 @@ func (r *relay) withdraw(id string) bool {
 		}
 	}
 	return found
+}
+
+// attend cancels a prompt if the program that sent it dies. Otherwise the agent
+// would work on with nobody to see it, and the session would be blocked until
+// it is done.
+func (r *relay) attend(m rpcLine) {
+	conn, err := net.Dial("unix", r.gate)
+	if err != nil {
+		return // sent without a gate, or the sender is gone already and every request will be refused
+	}
+	id := string(m.ID)
+	r.mu.Lock()
+	r.turns[id] = conn
+	r.mu.Unlock()
+	go func() {
+		_, _ = io.WriteString(conn, `{"watch":true}`+"\n")
+		_, _ = io.Copy(io.Discard, conn)
+		if !r.finish(id) {
+			return
+		}
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(m.Params, &p)
+		note, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": p})
+		if err == nil {
+			r.withdraw("")
+			_ = r.toAgent(append(note, '\n'))
+		}
+	}()
+}
+
+// finish forgets a prompt that was answered, and reports if it was still open.
+func (r *relay) finish(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	conn, ok := r.turns[id]
+	if ok {
+		conn.Close()
+		delete(r.turns, id)
+	}
+	return ok
 }
 
 // decide answers a permission request without holding up other messages.
