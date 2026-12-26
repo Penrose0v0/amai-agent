@@ -77,7 +77,8 @@ Execution       execution.Layer ── acpx ── ACPX ── Claude Code / Cod
 - `prompt --file -` 的输入以 `[` 开头且是 JSON 数组时，按 ACP 内容块解析，图片这样传入；其余按纯文字。带 `_meta["ai.openclaw/optional"]` 的块，后端不支持时被丢掉而不报错。
 - 把配置里的 agent 命令和环境变量原样交给后端进程，中继依赖这一点。后端应答 `session/cancel` 后，排队的下一条才会执行。
 - 事件流里有账号邮箱，不落盘。
-- 后端空闲 `warm_ttl`（默认 2 分钟）后退出。
+- 后端空闲 `warm_ttl`（默认 2 分钟）后退出。正在退出时来的提示被拒绝（`QUEUE_OWNER_CLOSED`、`QUEUE_OWNER_SHUTTING_DOWN`），确定没有执行，稍后重发；其他错误不知道有没有执行，不重发。
+- 等待批准期间不输出这一次工具调用的事件，决定之后才一起给出。
 
 ### 权限
 

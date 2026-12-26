@@ -2,6 +2,7 @@ package acpx
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,6 +35,10 @@ func (e *rpcError) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// errExiting means that the prompt met the warm process of an earlier turn just
+// as that one was exiting. It was not taken, and sending it again is safe.
+var errExiting = errors.New("the process of the last turn is still exiting; try again in a moment")
+
 func (e *rpcError) asError(backend string) error {
 	msg := e.Message
 	for _, detail := range []string{e.Data.Details, e.Data.Message} {
@@ -49,6 +54,8 @@ func (e *rpcError) asError(backend string) error {
 		// The configuration changed while the backend process was still warm.
 		strings.Contains(msg, "different MCP config"):
 		return fmt.Errorf("%w (%s)", execution.ErrContextLost, msg)
+	case e.Data.DetailCode == "QUEUE_OWNER_CLOSED", e.Data.DetailCode == "QUEUE_OWNER_SHUTTING_DOWN":
+		return fmt.Errorf("%s: %w", backend, errExiting)
 	case e.Data.AcpxCode == "TIMEOUT":
 		return execution.ErrTimeout
 	}

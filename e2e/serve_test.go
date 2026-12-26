@@ -173,6 +173,9 @@ func (c *stream) until(kind string) (last event, seen string) {
 		if last.Type == kind {
 			return last, strings.Join(all, " ")
 		}
+		if last.Type == "done" {
+			c.t.Fatalf("the turn ended before %s: %s", kind, strings.Join(all, " "))
+		}
 	}
 }
 

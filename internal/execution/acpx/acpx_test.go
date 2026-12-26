@@ -45,3 +45,47 @@ func TestClaudeProgram(t *testing.T) {
 		t.Fatalf("%v, %v", cmd, err)
 	}
 }
+
+// A prompt that meets the last turn's process just as it exits is sent again.
+// Anything else that goes wrong is not: the backend may have acted already.
+func TestPromptOutlastsAnExitingProcess(t *testing.T) {
+	h := home.Home{Root: t.TempDir()}
+	cfg := home.Defaults()
+	cfg.Backends = map[string]home.BackendConfig{"one": {Argv: []string{"unused"}}}
+	l := &Layer{Home: h, Config: cfg, Self: "unused", Servers: func(execution.Session) []MCPServer { return nil }}
+	acpx := `echo >>"$HOME/calls"
+case "$*" in
+*"sessions ensure"*) echo '{"action":"session_ensured","created":false}' ;;
+*) read -r text
+   case "$text:$(wc -l <"$HOME/calls" | tr -d ' ')" in
+   patient:4) echo '{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}'; echo '{"id":1,"result":{"stopReason":"end_turn"}}' ;;
+   patient:*) echo '{"id":null,"error":{"code":-32603,"message":"Queue owner is shutting down","data":{"detailCode":"QUEUE_OWNER_CLOSED"}}}'; exit 1 ;;
+   *) echo '{"id":null,"error":{"code":-32603,"message":"outcome unknown","data":{"detailCode":"QUEUE_SUBMISSION_OUTCOME_UNKNOWN"}}}'; exit 1 ;;
+   esac ;;
+esac
+`
+	if err := os.MkdirAll(filepath.Dir(l.acpxScript()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(l.acpxScript(), []byte(acpx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(locatedFile(h), located{Node: "/bin/sh"}); err != nil {
+		t.Fatal(err)
+	}
+	s := execution.Session{Backend: "one", Name: "n", Workspace: t.TempDir(), Permissions: "deny-all"}
+	calls := func() int {
+		data, err := os.ReadFile(filepath.Join(l.acpxHome("one", true), "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(data)
+	}
+	result, err := l.Prompt(t.Context(), s, execution.Turn{Text: "patient\n", Emit: func(execution.Event) {}})
+	if err != nil || result.StopReason != "end_turn" || calls() != 4 {
+		t.Fatalf("%+v, %v after %d calls", result, err, calls())
+	}
+	if _, err := l.Prompt(t.Context(), s, execution.Turn{Text: "unlucky\n", Emit: func(execution.Event) {}}); err == nil || calls() != 6 {
+		t.Fatalf("%v after %d calls", err, calls())
+	}
+}

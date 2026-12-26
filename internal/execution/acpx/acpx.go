@@ -360,7 +360,18 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 		return execution.Result{}, err
 	}
 	defer closeGate()
-	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, append(args, "prompt", "-s", s.Name, "--file", "-"), t.Resume, promptInput(t), emit)
+	args = append(args, "prompt", "-s", s.Name, "--file", "-")
+	for attempt := 0; ; attempt++ {
+		result, err := l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, args, t.Resume, promptInput(t), emit)
+		if !errors.Is(err, errExiting) || attempt == 20 {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return result, context.Cause(ctx)
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 }
 
 // promptInput is what ACPX reads a prompt from: plain text, or a JSON array of
