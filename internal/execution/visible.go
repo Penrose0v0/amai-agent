@@ -10,15 +10,25 @@ import (
 // maxVisibleLine bounds each line of an action's description on screen.
 const maxVisibleLine = 2000
 
-// Visible makes characters show up that could disguise an action on screen.
+// invisible characters take no space or change how others appear.
+var invisible = []*unicode.RangeTable{unicode.Cf, unicode.Zl, unicode.Zp, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector}
+
+// emojiStyle only asks for an emoji in colour, and is common.
+const emojiStyle = '\ufe0f'
+
+// Visible makes characters show up that could disguise an action on screen, or
+// carry something in it that nobody sees.
 func Visible(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == utf8.RuneError) {
+		switch {
+		case r == '\t' || r == emojiStyle || !(unicode.IsControl(r) || unicode.In(r, invisible...) || r == utf8.RuneError):
+			b.WriteRune(r)
+		case r <= 0xffff:
 			fmt.Fprintf(&b, "\\u%04x", r)
-			continue
+		default:
+			fmt.Fprintf(&b, "\\U%08x", r)
 		}
-		b.WriteRune(r)
 	}
 	return b.String()
 }
