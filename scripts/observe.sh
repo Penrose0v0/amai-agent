@@ -81,7 +81,7 @@ report() {
 		}' "$csv"
 	sql "SELECT 'runs              ' || COUNT(*) || ' total, ' || SUM(status='ok') || ' ok, ' || SUM(status='failed') || ' failed, ' ||
 		SUM(status='interrupted') || ' interrupted, ' || SUM(status='running') || ' running' FROM job_runs;
-		SELECT 'started late      ' || COUNT(*) || ' by more than 60 s, at most ' || COALESCE(MAX(started_at-scheduled_for),0)/60 || ' min' FROM job_runs WHERE started_at-scheduled_for > 60;
+		SELECT 'started late      ' || COUNT(*) || ' by more than 60 s, at most ' || (COALESCE(MAX(started_at-scheduled_for),0)/60) || ' min' FROM job_runs WHERE started_at-scheduled_for > 60;
 		SELECT 'ran twice         ' || COUNT(*) FROM (SELECT 1 FROM job_runs GROUP BY job_id, scheduled_for HAVING COUNT(*) > 1);
 		SELECT 'overdue now       ' || COUNT(*) FROM jobs WHERE enabled AND next_run > 0 AND next_run < unixepoch() - 60;
 		SELECT 'last failure      ' || datetime(started_at,'unixepoch','localtime') || ' ' || substr(detail,1,200) FROM job_runs WHERE status='failed' ORDER BY id DESC LIMIT 1;"

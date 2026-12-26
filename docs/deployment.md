@@ -31,9 +31,33 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amai.agent.plist
 launchctl bootout gui/$(id -u)/com.amai.agent        # 停止
 ```
 
-Mac 休眠时任务不会执行，醒来后补一次。
+Mac 休眠时任务不会执行，醒来后补一次（错过多次也只补一次）。刚醒来网络还没连上没关系：真实 Claude 在断网 25 秒后自己接着完成了。
+
+重启后要等使用者登录才会启动（LaunchAgent 的规则）。开着 FileVault 时，重启后还要有人在机器前解锁，此前 SSH 也连不上。
 
 **工作目录在桌面、文稿、下载里时**，macOS 会要求授权，在你同意之前后台任务一直停在 `running`（实测如此；终端里运行没有这个问题）。第一次运行时留意系统弹窗，或在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里加入 `amai-agent`。程序没有正式签名，重新构建后可能要再授权一次。把项目放在这些文件夹之外最省事。
+
+## 长期观察
+
+```sh
+scripts/observe.sh start     # 每 5 分钟记录一次，随登录启动（macOS）
+scripts/observe.sh report    # 汇总
+scripts/observe.sh stop
+```
+
+只读取，不影响服务。记录内存、CPU、磁盘、没有退出的后端进程；汇总里有服务和机器的重启次数、休眠时长、内存前后对比、任务的成功与失败、晚执行、**重复执行**和逾期未执行。脚本里的路径会写进登录项，移动仓库后重新 `stop`、`start`。
+
+## 在另一台机器上验收
+
+自动化做不到、需要人在场的部分。先按上面装好服务，加一个每 10 分钟一次的任务，开始观察：
+
+| 步骤 | 预期 |
+|---|---|
+| `amai-agent login claude`，在浏览器里登录；再 `amai-agent run "你好"` | 有回答 |
+| 合上盖子 30 分钟再打开 | `job runs` 里醒来后 1 分钟内补一次，没有重复 |
+| 关掉 Wi-Fi，等一次任务开始，1 分钟内再打开 | 任务成功，只是用时更长 |
+| 重启并登录 | 不用做任何事，任务继续；`observe.sh report` 显示机器重启 1 次 |
+| 一周后 `observe.sh report` | 重复 0、逾期 0，内存前后四分之一相近 |
 
 ## Linux
 

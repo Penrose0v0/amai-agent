@@ -8,6 +8,8 @@ Amai Agent 在 Claude Code、Codex、Pi 之上提供会话、记忆、定时任�
 make check test    # 每次改动后
 make e2e           # 改动 orchestrator、execution、cli、server、backup 后；约 20 秒，不需要账号
 go test ./internal/memory -run TestSearch
+# 真实 Claude 加临时的真实 Amai Hub，约 9 次调用；需要安装 Amai
+AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaude ./e2e
 ```
 
 手动试验用独立的数据目录：`./bin/amai-agent --home .amai-agent/dev …`（`.amai-agent/` 已被忽略）。不要用 `~/.amai-agent`，那是使用者的真实数据。
@@ -28,6 +30,7 @@ go test ./internal/memory -run TestSearch
 | `internal/amai` | 可选的 Amai 连接 |
 | `internal/home` | 数据目录、配置、可移植路径 |
 | `cmd/mock-acp` | 测试用的确定性 ACP Agent |
+| `eval` | 记忆评测，不随产品发布；改动记忆或注入内容前后各跑一次，见 `docs/benchmark.md` |
 
 依赖方向：`cli`、`server` → `orchestrator` → `execution`、`store`、`memory` → `home`。
 
@@ -39,6 +42,7 @@ go test ./internal/memory -run TestSearch
 - 存进数据库的路径先经过 `home.Portable`，读出后用 `home.Expand`。
 - 凭据和原始 ACPX 事件流（含账号邮箱）不进日志、不进备份。
 - 定时任务宁可漏一次，不可重复执行。
+- 权限只由 `internal/execution/acpx` 的 gate 决定；没有人能回答时拒绝；判断不使用标题等模型能控制的文字。
 - 记忆的 Markdown 是事实源，索引可以随时删掉重建。
 - 没有 Amai 时一切照常。
 

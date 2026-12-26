@@ -8,7 +8,7 @@ ACP（Agent Client Protocol）的命令行客户端，带会话记录、排队�
 
 - **与文档不符**：文档说会话无法恢复时会报错。实际上部分错误（如 -32603）会触发新建会话并成功退出。
 - 状态目录由 `os.homedir()` 决定，没有配置项。
-- 排队执行时没有交互式权限途径。
+- 命令行没有把权限请求交给调用者的途径，只有库接口 `acpx/runtime` 有回调；`--permission-policy` 按标题首词匹配，可以绕过（见 [architecture.md](architecture.md#权限审批的备选方案)）。
 - pi-acp 忽略 ACP 传入的 MCP 服务器，要写 Pi 自己的配置文件。
 
 ## Omnigent（d1223177）

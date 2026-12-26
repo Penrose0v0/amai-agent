@@ -29,7 +29,7 @@ amai-agent                      # 在当前目录开始聊天
 amai-agent -c                   # 继续这个目录最近的会话
 amai-agent -b codex             # 换一个后端开始
 amai-agent run "解释这个仓库"      # 执行一次并打印回答
-amai-agent run -y "修好测试"       # 允许写文件和执行命令
+amai-agent run -y "修好测试"       # 允许一切，不询问
 ```
 
 聊天里的命令：
@@ -38,12 +38,12 @@ amai-agent run -y "修好测试"       # 允许写文件和执行命令
 |---|---|
 | `/backend codex` | 让另一个后端接着这段对话 |
 | `/model <名称>` | 换模型 |
-| `/permissions approve-all` | 允许写文件和执行命令 |
+| `/permissions approve-all` | 允许一切，不再询问；`approve-reads` 恢复询问 |
 | `/remember <内容>`、`/memory [关键词]` | 写入、查看长期记忆 |
 | `/sessions`、`/resume <id>`、`/new` | 管理会话 |
 | 其他，如 `/compact` | 原样交给后端 |
 
-**权限**：默认 `approve-reads`，只读操作自动允许，写文件和执行命令会被拒绝并提示。目前不能逐条询问，只能整体放开（`-y` 或 `/permissions approve-all`），原因见 [docs/architecture.md](docs/architecture.md#权限)。
+**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。没有终端时（管道、定时任务、HTTP）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。**不要在不可信的仓库里运行**：项目自带的 Claude 设置可以绕过询问。
 
 **记忆**：Agent 会自己检索和写入；聊天退出时还会从对话里提取值得长期保留的内容（调用一次模型，Ctrl-C 可跳过，`[memory] auto_extract = false` 关闭）。
 
@@ -56,11 +56,13 @@ amai-agent memory search 部署
 **定时任务**：由 `serve` 执行，它要一直运行着（见 [docs/deployment.md](docs/deployment.md)）。
 
 ```sh
-amai-agent job add news "总结今天的 Go 新闻" -s "30 8 * * 1-5"
+amai-agent job add news "总结今天的 Go 新闻" -s "30 8 * * 1-5" --allow fetch
 amai-agent job add check "检查构建" -s "every 2h" -C ~/code/app
 amai-agent job run news         # 立即执行一次
 amai-agent serve
 ```
+
+任务默认只能读取。`--allow fetch,edit,execute` 按类别放开，`-y` 全部放开；被拒绝的操作会写在 `job runs` 里。
 
 **迁移**：
 
@@ -114,6 +116,7 @@ curl -H "Authorization: Bearer $T" $U/sessions/<id>/turns -d '{"prompt":"你好"
 ```sh
 make check test   # 格式、vet、单元测试
 make e2e          # 真实 ACPX + 模拟 Agent，不需要账号
+go run ./eval retrieval   # 记忆评测，见 docs/benchmark.md
 make release      # darwin、linux 的 arm64、amd64
 ```
 
