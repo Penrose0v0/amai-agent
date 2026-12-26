@@ -118,6 +118,32 @@ func (s *Store) UpdateSession(ctx context.Context, v Session) error {
 		v.Title, v.Workspace, v.Backend, v.Model, v.Permissions, v.ID))
 }
 
+// Rewind removes the last message of the user and everything after it. The
+// backends' own sessions still contain it, so they are given up: the next turn
+// starts new ones from what is left.
+func (s *Store) Rewind(ctx context.Context, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := changed(tx.ExecContext(ctx, `DELETE FROM messages WHERE session_id=?1 AND seq >=
+			(SELECT MAX(seq) FROM messages WHERE session_id=?1 AND role='user')`, id)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET extracted_seq=MIN(extracted_seq,
+			(SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?1)) WHERE id=?1`, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE native_sessions SET generation=generation+1,native_id='',last_seq=0,injected='{}' WHERE session_id=?", id)
+		return err
+	})
+}
+
+// Finished returns sessions of an origin that were last used between the given
+// times and have messages that were not examined for memories yet.
+func (s *Store) Finished(ctx context.Context, origin string, from, to time.Time) ([]Session, error) {
+	return s.sessions(ctx, `WHERE origin=? AND updated_at BETWEEN ? AND ? AND EXISTS
+		(SELECT 1 FROM messages WHERE session_id=sessions.id AND seq>extracted_seq AND status IN ('complete','interrupted'))`,
+		origin, from.Unix(), to.Unix())
+}
+
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	return changed(s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id=?", id))
 }

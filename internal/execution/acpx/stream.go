@@ -65,8 +65,13 @@ type message struct {
 			Kind      string          `json:"sessionUpdate"`
 			Content   json.RawMessage `json:"content"`
 			MessageID string          `json:"messageId"`
-			Title     string          `json:"title"`
 			Status    string          `json:"status"`
+
+			ToolCallID string          `json:"toolCallId"`
+			ToolName   string          `json:"name"`
+			ToolKind   string          `json:"kind"`
+			Title      string          `json:"title"`
+			RawInput   json.RawMessage `json:"rawInput"`
 		} `json:"update"`
 	} `json:"params"`
 	Result struct {
@@ -75,10 +80,14 @@ type message struct {
 	Error *rpcError `json:"error"`
 }
 
+// maxToolInput bounds the input of a tool call that is passed on for display.
+const maxToolInput = 4 << 10
+
 // stream turns ACP messages into events and a result.
 type stream struct {
 	resume string
 	emit   func(execution.Event)
+	tools  map[string]string // names of the tool calls so far, by id
 
 	prompting bool   // the prompt has been sent; earlier updates are replayed history
 	promptID  string // JSON-RPC id of the prompt
@@ -137,12 +146,39 @@ func (s *stream) update(m message) {
 		s.lastID = u.MessageID
 		s.text.WriteString(c.Text)
 		s.emit(execution.Event{Type: execution.EventText, Text: c.Text})
-	case "tool_call":
-		s.emit(execution.Event{Type: execution.EventTool, Text: u.Title})
+	case "tool_call", "tool_call_update":
+		tool := execution.Tool{ID: u.ToolCallID, Name: u.ToolName, Title: u.Title, Kind: u.ToolKind, Status: u.Status}
+		s.describeMCP(&tool, u.RawInput)
+		if u.Kind == "tool_call" {
+			s.emit(execution.Event{Type: execution.EventTool, Text: tool.Title, Tool: &tool})
+		} else if tool.Title != "" || tool.Status != "" || tool.Input != nil { // and not only its output
+			s.emit(execution.Event{Type: execution.EventToolUpdate, Text: tool.Title, Tool: &tool})
+		}
 	case "compaction_update":
 		if u.Status == "completed" && !s.compacted { // Claude reports it twice
 			s.compacted = true
 			s.emit(execution.Event{Type: execution.EventCompaction})
 		}
+	}
+}
+
+// describeMCP makes calls of MCP tools look alike. Claude Code names them
+// mcp__server__tool, and Codex has the parts of the name in the input.
+func (s *stream) describeMCP(tool *execution.Tool, input json.RawMessage) {
+	var codex struct {
+		Server, Tool string
+		Arguments    json.RawMessage
+	}
+	if tool.Name == "" && json.Unmarshal(input, &codex) == nil && codex.Server != "" && codex.Tool != "" {
+		tool.Name, input = "mcp__"+codex.Server+"__"+codex.Tool, codex.Arguments
+	}
+	if tool.Name != "" {
+		s.tools[tool.ID] = tool.Name
+	}
+	if !strings.HasPrefix(s.tools[tool.ID], "mcp__") {
+		return
+	}
+	if len(input) > len("{}") && len(input) <= maxToolInput {
+		tool.Input = input
 	}
 }

@@ -356,7 +356,26 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 		return execution.Result{}, err
 	}
 	defer closeGate()
-	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, append(args, "prompt", "-s", s.Name, "--file", "-"), t.Resume, t.Text, emit)
+	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, append(args, "prompt", "-s", s.Name, "--file", "-"), t.Resume, promptInput(t), emit)
+}
+
+// promptInput is what ACPX reads a prompt from: plain text, or a JSON array of
+// ACP content blocks. Text that looks like such an array is wrapped in one.
+// ACPX leaves optional images out if the backend does not take any.
+func promptInput(t execution.Turn) string {
+	if len(t.Images) == 0 && !strings.HasPrefix(strings.TrimSpace(t.Text), "[") {
+		return t.Text
+	}
+	blocks := []map[string]any{{"type": "text", "text": t.Text}}
+	for _, image := range t.Images {
+		blocks = append(blocks, map[string]any{"type": "image", "mimeType": image.MIME, "data": image.Data,
+			"_meta": map[string]bool{"ai.openclaw/optional": true}})
+	}
+	data, err := json.Marshal(blocks)
+	if err != nil {
+		panic(err) // only strings and bytes
+	}
+	return string(data)
 }
 
 func (l *Layer) Exec(ctx context.Context, s execution.Session, text string) (execution.Result, error) {
@@ -413,7 +432,7 @@ func (l *Layer) run(ctx context.Context, backend, acpxHome string, env, args []s
 	if err := cmd.Start(); err != nil {
 		return execution.Result{}, err
 	}
-	st := stream{resume: resume, emit: emit}
+	st := stream{resume: resume, emit: emit, tools: map[string]string{}}
 	reader := bufio.NewReader(stdout)
 	for {
 		line, rerr := reader.ReadBytes('\n')

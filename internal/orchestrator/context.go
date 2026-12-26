@@ -43,11 +43,11 @@ Information about the user personally (their activity, history, people, screen) 
 // message decides what to send for a prompt. A slash command only works as the
 // very first characters, so it goes out alone and any new context waits for the
 // next turn; a session that knows nothing yet gets its context regardless.
-func (a *Agent) message(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt string) (string, map[string]string, error) {
+func (a *Agent) message(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
 	if strings.HasPrefix(prompt, "/") && native.SessionID != "" && len(missedBy(native, history)) == 0 {
 		return prompt, native.Injected, nil
 	}
-	return a.compose(ctx, s, scope, native, history, prompt)
+	return a.compose(ctx, s, scope, native, history, prompt, now)
 }
 
 func missedBy(native store.Native, history []store.Message) []store.Message {
@@ -61,8 +61,9 @@ func missedBy(native store.Native, history []store.Message) []store.Message {
 }
 
 // compose builds the text sent to the backend: what it does not know yet,
-// followed by the user's prompt. It returns the updated set of injected items.
-func (a *Agent) compose(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt string) (string, map[string]string, error) {
+// what the user is looking at now, and the user's prompt. It returns the updated
+// set of injected items.
+func (a *Agent) compose(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
 	injected := maps.Clone(native.Injected)
 	var b strings.Builder
 	fresh := injected[preambleKey] == ""
@@ -101,6 +102,10 @@ func (a *Agent) compose(ctx context.Context, s store.Session, scope string, nati
 	writeMemories(&b, "Possibly relevant memory", recalled, a.Config.Memory.RecallChars, injected)
 
 	writeHandoff(&b, s.ID, missedBy(native, history), a.Config.Handoff.Chars)
+
+	if now = strings.TrimSpace(now); now != "" {
+		b.WriteString("\n# What the user is looking at\nRead from the user's device as they sent the message below. It replaces what earlier messages said about it.\n" + now + "\n")
+	}
 
 	if b.Len() == 0 {
 		return prompt, injected, nil

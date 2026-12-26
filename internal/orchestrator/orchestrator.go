@@ -108,6 +108,12 @@ type TurnOptions struct {
 	Approve func(context.Context, execution.Permission) bool
 	// Permissions, if set, are used instead of the session's own.
 	Permissions string
+	// Context and Images are what the user is looking at while asking. They go
+	// to the backend with this prompt and are not stored here.
+	Context string
+	Images  []execution.Image
+	// Retry replaces the last prompt and its answer.
+	Retry bool
 }
 
 // Turn sends a prompt to the session's backend and records both sides.
@@ -148,6 +154,14 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 			}
 		}
 	}
+	if o.Retry {
+		if err := a.Store.Rewind(ctx, s.ID); err != nil {
+			return none, err
+		}
+		if history, err = a.Store.Messages(ctx, s.ID, 0); err != nil {
+			return none, err
+		}
+	}
 	permissions := s.Permissions
 	if o.Permissions != "" {
 		permissions = o.Permissions
@@ -170,14 +184,14 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	scope := a.Scope(dir)
 	var result execution.Result
 	for attempt := 0; ; attempt++ {
-		text, injected, cerr := a.message(ctx, s, scope, native, history, prompt)
+		text, injected, cerr := a.message(ctx, s, scope, native, history, prompt, o.Context)
 		if cerr != nil {
 			return none, errors.Join(cerr, a.Store.SetStatus(context.WithoutCancel(ctx), s.ID, seq, store.Failed))
 		}
 		result, err = a.Layer.Prompt(ctx, execution.Session{
 			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
 			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
-		}, execution.Turn{Text: text, Resume: native.SessionID, Emit: emit, Approve: o.Approve})
+		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: emit, Approve: o.Approve})
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
 			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}

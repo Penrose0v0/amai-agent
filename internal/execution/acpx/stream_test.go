@@ -2,6 +2,8 @@ package acpx
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +13,7 @@ import (
 func play(t *testing.T, resume, lines string) (*stream, []execution.Event, error) {
 	t.Helper()
 	var events []execution.Event
-	s := &stream{resume: resume, emit: func(e execution.Event) { events = append(events, e) }}
+	s := &stream{resume: resume, tools: map[string]string{}, emit: func(e execution.Event) { events = append(events, e) }}
 	for line := range strings.Lines(strings.TrimSpace(lines)) {
 		if err := s.handle([]byte(line)); err != nil {
 			return s, events, err
@@ -43,6 +45,51 @@ not json
 	}
 	if got := strings.Join(kinds, " "); got != "text text tool compaction text" {
 		t.Errorf("events %q", got)
+	}
+}
+
+func TestToolCalls(t *testing.T) {
+	_, events, err := play(t, "", `
+{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"Bash","title":"Terminal","kind":"execute","status":"pending","rawInput":{}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","title":"ls -la","rawInput":{"command":"ls -la"}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","rawOutput":"..."}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"b","name":"mcp__amai__search_memory","title":"mcp__amai__search_memory","kind":"other","status":"pending","rawInput":{}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"b","title":"mcp__amai__search_memory","rawInput":{"query":"cats"}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"amai: search_memory","kind":"execute","status":"in_progress","rawInput":{"server":"amai","tool":"search_memory","arguments":{"query":"dogs"}}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"failed","rawInput":{"server":"amai","tool":"search_memory","arguments":{"query":"dogs"}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range events {
+		got = append(got, fmt.Sprintf("%s %s %s|%s|%s|%s", e.Type, e.Tool.ID, e.Tool.Name, e.Tool.Title, e.Tool.Status, string(e.Tool.Input)))
+	}
+	want := []string{
+		"tool a Bash|Terminal|pending|",
+		"tool_update a |ls -la||",
+		"tool_update a ||completed|",
+		"tool b mcp__amai__search_memory|mcp__amai__search_memory|pending|",
+		`tool_update b |mcp__amai__search_memory||{"query":"cats"}`,
+		`tool c mcp__amai__search_memory|amai: search_memory|in_progress|{"query":"dogs"}`,
+		`tool_update c mcp__amai__search_memory||failed|{"query":"dogs"}`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestPromptInput(t *testing.T) {
+	if got := promptInput(execution.Turn{Text: "hi"}); got != "hi" {
+		t.Errorf("plain text: %s", got)
+	}
+	if got := promptInput(execution.Turn{Text: "[1, 2]"}); got != `[{"text":"[1, 2]","type":"text"}]` {
+		t.Errorf("text that looks like content blocks: %s", got)
+	}
+	got := promptInput(execution.Turn{Text: "look", Images: []execution.Image{{MIME: "image/png", Data: []byte("abc")}}})
+	if want := `[{"text":"look","type":"text"},{"_meta":{"ai.openclaw/optional":true},"data":"YWJj","mimeType":"image/png","type":"image"}]`; got != want {
+		t.Errorf("image: %s", got)
 	}
 }
 

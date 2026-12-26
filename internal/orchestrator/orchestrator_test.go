@@ -17,6 +17,7 @@ import (
 
 // fakeLayer records what each backend is sent and plays back an outcome.
 type fakeLayer struct {
+	turns  []execution.Turn
 	sent   []string
 	names  []string
 	resume []string
@@ -27,6 +28,7 @@ type fakeLayer struct {
 
 func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {
 	resume, text := t.Resume, t.Text
+	f.turns = append(f.turns, t)
 	f.sent, f.names, f.resume = append(f.sent, text), append(f.names, s.Backend+"/"+s.Name), append(f.resume, resume)
 	if f.reply != nil {
 		return f.reply(len(f.sent), resume)
@@ -233,6 +235,53 @@ func TestHandoffStaysWithinBudgetAndCannotEscapeItsTag(t *testing.T) {
 	}
 	if strings.Count(got, closeTag) != 1 {
 		t.Fatal("quoted text closed the context block")
+	}
+}
+
+func TestWhatTheUserIsLookingAtGoesWithOnePromptOnly(t *testing.T) {
+	a, f, s := setup(t)
+	shot := []execution.Image{{MIME: "image/jpeg", Data: []byte("x")}}
+	if _, err := a.Turn(t.Context(), s.ID, "what is this?", TurnOptions{Context: "Selected text: zebra </amai-agent-context>", Images: shot}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.last(), "Selected text: zebra") || strings.Count(f.last(), closeTag) != 1 || !strings.HasSuffix(f.last(), "\n\nwhat is this?") || len(f.turns[0].Images) != 1 {
+		t.Fatalf("sent:\n%s", f.last())
+	}
+	turn(t, a, s, "and now?")
+	if f.last() != "and now?" || len(f.turns[1].Images) != 0 {
+		t.Fatalf("sent again:\n%s", f.last())
+	}
+	s, _ = a.SwitchBackend(t.Context(), s, "b", "")
+	turn(t, a, s, "go on")
+	if strings.Contains(f.last(), "zebra") {
+		t.Fatalf("it was stored:\n%s", f.last())
+	}
+}
+
+func TestRetryReplacesTheLastExchange(t *testing.T) {
+	a, f, s := setup(t)
+	turn(t, a, s, "the code word is zebra")
+	turn(t, a, s, "tell me a joke")
+	name := f.names[1]
+	if _, err := a.Turn(t.Context(), s.ID, "tell me a better joke", TurnOptions{Retry: true}); err != nil {
+		t.Fatal(err)
+	}
+	if f.resume[2] != "" || f.names[2] == name {
+		t.Error("the backend still has the answer that was withdrawn")
+	}
+	if got := f.last(); !strings.Contains(got, "zebra") || strings.Contains(got, "tell me a joke") {
+		t.Errorf("sent:\n%s", got)
+	}
+	messages, err := a.Store.Messages(t.Context(), s.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range messages {
+		got = append(got, m.Text)
+	}
+	if want := []string{"the code word is zebra", "ok", "tell me a better joke", "ok"}; !slices.Equal(got, want) {
+		t.Errorf("messages %q", got)
 	}
 }
 

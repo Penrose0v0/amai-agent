@@ -5,6 +5,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -21,7 +22,8 @@ type Session struct {
 
 // Turn is one prompt to a session.
 type Turn struct {
-	Text string
+	Text   string
+	Images []Image
 	// Resume is the SessionID of the previous turn, or empty for a session that
 	// has not been prompted yet.
 	Resume string
@@ -31,6 +33,12 @@ type Turn struct {
 	// Approve asks whether an action that the session's permissions do not cover
 	// may run. It is nil when nobody is there to ask; the action is then refused.
 	Approve func(context.Context, Permission) bool
+}
+
+// Image is a picture that belongs to a prompt.
+type Image struct {
+	MIME string `json:"mime"`
+	Data []byte `json:"data"` // base64 in JSON
 }
 
 // Permission describes an action that needs approval.
@@ -47,16 +55,29 @@ type Permission struct {
 type Event struct {
 	Type EventType `json:"type"`
 	Text string    `json:"text,omitempty"`
+	Tool *Tool     `json:"tool,omitempty"` // for EventTool and EventToolUpdate
+}
+
+// Tool describes a tool call. In an update, empty fields have not changed.
+type Tool struct {
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"` // as the backend calls it, such as Bash or mcp__amai__search_memory
+	Title  string `json:"title,omitempty"`
+	Kind   string `json:"kind,omitempty"`   // as in the Agent Client Protocol: read, edit, execute, fetch, ...
+	Status string `json:"status,omitempty"` // pending, in_progress, completed or failed
+	// Input is what an MCP tool was called with, whose title does not say it.
+	Input json.RawMessage `json:"input,omitempty"`
 }
 
 type EventType string
 
 const (
-	EventText       EventType = "text"       // a piece of the answer
-	EventTool       EventType = "tool"       // a tool call started
-	EventDenied     EventType = "denied"     // a tool call was refused
-	EventCompaction EventType = "compaction" // the backend compacted its context
-	EventNotice     EventType = "notice"     // something the user should know
+	EventText       EventType = "text"        // a piece of the answer
+	EventTool       EventType = "tool"        // a tool call started
+	EventToolUpdate EventType = "tool_update" // something about a tool call changed
+	EventDenied     EventType = "denied"      // a tool call was refused
+	EventCompaction EventType = "compaction"  // the backend compacted its context
+	EventNotice     EventType = "notice"      // something the user should know
 )
 
 // Result is the outcome of a completed turn.
