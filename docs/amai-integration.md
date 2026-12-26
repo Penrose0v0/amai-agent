@@ -15,7 +15,7 @@ enabled = true
 command = ["/Applications/Amai.app/Contents/MacOS/amai-mcp", "--client", "amai-agent"]
 ```
 
-Amai 在另一台机器上时，经 SSH 运行那边的 `amai-mcp`，并为这台机器单独授权，步骤见 [deployment.md](deployment.md#连接另一台机器上的-amai)。Amai Hub 0.4.0 没有对外的网络端口；`url` 与 `token_file` 留给以后有 HTTP 端点的情况，`command` 与 `url` 只能选一个。
+Amai 在另一台机器上时（0.5.0 起），用 `amai-hub mcp --url …` 经 TLS 直接访问那边的 Hub，证书按指纹固定，每台机器有自己的授权和令牌。步骤见 [deployment.md](deployment.md#连接另一台机器上的-amai)。
 
 `amai-agent doctor` 会显示是否连上、提供哪些工具。
 

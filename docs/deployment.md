@@ -67,25 +67,22 @@ amai-agent service install
 
 ## 连接另一台机器上的 Amai
 
-Amai Hub 只在本机提供服务，不需要改它：用 SSH 在 Amai 所在的机器上运行 `amai-mcp`。令牌留在那台机器上，这把密钥只能做这一件事。
+需要 Amai 0.5.0 以上。Agent 这台机器不用装 Amai，只要它的 `amai-hub` 程序，用来把请求经 TLS 转发给 Hub，不在这里运行 Hub。Amai 那边的说明以它的 `docs/mcp.md` 为准。
 
-1. 在 Amai 里为这台机器单独添加授权，例如 `amai-agent-air`。
-2. 在 Agent 这台机器上：`ssh-keygen -t ed25519 -N "" -f ~/.amai-agent/credentials/amai-ssh`，再用 `ssh-keyscan` 把对方的主机密钥存到 `credentials/amai-known-hosts` 并核对。
-3. 在 Amai 那台机器的 `~/.ssh/authorized_keys` 加一行：
-
-```
-restrict,command="/Applications/Amai.app/Contents/MacOS/amai-mcp --client amai-agent-air" ssh-ed25519 AAAA…
-```
-
-4. `config.toml`：
+1. 在 Hub 那台机器的 Amai 里：「设置 → 设备」允许其他设备连接，只选覆盖网络（例如 Tailscale）的地址；「设置 → 隐私」为这台机器单独添加授权，例如 `amai-agent-air`，选择范围和等级。
+2. 用 `amai-hub mcp-token issue --client amai-agent-air --out <文件>` 签发令牌，经可信的途径放到这台机器的 `~/.amai-agent/credentials/amai.token`，权限 0600，删掉原来那份。证书指纹在 `amai-hub pair` 的输出里。
+3. 把 `amai-hub` 放到这台机器的 `~/.local/bin`，写 `config.toml`：
 
 ```toml
 [amai]
 enabled = true
-command = ["/usr/bin/ssh", "-T", "-i", "/Users/USER/.amai-agent/credentials/amai-ssh",
-  "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15",
-  "-o", "UserKnownHostsFile=/Users/USER/.amai-agent/credentials/amai-known-hosts", "USER@<主机>"]
+command = ["/Users/USER/.local/bin/amai-hub", "mcp", "--url", "https://<Hub 的地址>:47800/mcp",
+  "--fingerprint", "<证书指纹>", "--token-file", "/Users/USER/.amai-agent/credentials/amai.token"]
 ```
+
+4. `amai-agent doctor` 显示 Amai 的工具。
+
+令牌只属于这一台机器，不随备份迁移；`[amai]` 这段会随配置迁移，到新机器要改。撤销用 Amai 的设置，或 `amai-hub mcp-token revoke`，立即生效。
 
 ## Linux
 
