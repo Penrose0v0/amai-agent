@@ -16,6 +16,7 @@ import (
 
 	"amai-agent/internal/amai"
 	"amai-agent/internal/backup"
+	"amai-agent/internal/execution"
 	"amai-agent/internal/execution/acpx"
 	"amai-agent/internal/home"
 	"amai-agent/internal/orchestrator"
@@ -37,11 +38,22 @@ func (a *app) runJob(ctx context.Context, j store.Job) (string, string, error) {
 		}
 		id = s.ID
 	}
-	m, err := a.Turn(ctx, id, j.Prompt, nil)
+	// The job's own permissions apply even when it continues a session in which
+	// somebody allowed more, and nobody is there to ask.
+	var refused []string
+	m, err := a.Turn(ctx, id, j.Prompt, orchestrator.TurnOptions{Permissions: j.Permissions, Emit: func(e execution.Event) {
+		if e.Type == execution.EventDenied {
+			refused = append(refused, e.Text)
+		}
+	}})
 	if err == nil && m.Status != store.Complete {
 		err = errors.New("the turn was interrupted")
 	}
-	return id, m.Text, err
+	text := m.Text
+	if len(refused) > 0 {
+		text = fmt.Sprintf("[refused: %s] %s", strings.Join(refused, "; "), text)
+	}
+	return id, text, err
 }
 
 func (a *app) serveCommand() *cobra.Command {
@@ -100,10 +112,11 @@ func (a *app) jobCommand() *cobra.Command {
 	var j store.Job
 	var dir string
 	var yes bool
+	var allow []string
 	add := &cobra.Command{
 		Use:   "add <name> <prompt>",
 		Short: "Schedule a prompt",
-		Example: `  amai-agent job add news "Summarise today's Go news" --schedule "30 8 * * 1-5"
+		Example: `  amai-agent job add news "Summarise today's Go news" --schedule "30 8 * * 1-5" --allow fetch
   amai-agent job add check "Check the build" --schedule "every 2h" -C ~/code/app
   amai-agent job add remind "Remind me to renew the domain" --schedule "at 2027-01-10 09:00"`,
 		Args: cobra.ExactArgs(2),
@@ -115,7 +128,9 @@ func (a *app) jobCommand() *cobra.Command {
 	fl.StringVarP(&j.Model, "model", "m", "", "model")
 	fl.StringVarP(&dir, "dir", "C", "", "workspace (default: the agent's own)")
 	fl.StringVar(&j.SessionID, "session", "", "continue this session on every run instead of starting a new one")
-	fl.BoolVarP(&yes, "yes", "y", false, "approve every tool call; nobody is there to ask")
+	fl.BoolVarP(&yes, "yes", "y", false, "allow everything; nobody is there to ask")
+	fl.StringSliceVar(&allow, "allow", nil, "kinds of action to allow besides reading: "+strings.Join(home.ActionKinds, ", "))
+	add.MarkFlagsMutuallyExclusive("yes", "allow")
 	_ = add.MarkFlagRequired("schedule")
 	add.RunE = a.with(func(c *cobra.Command, args []string) error {
 		ctx := c.Context()
@@ -143,8 +158,13 @@ func (a *app) jobCommand() *cobra.Command {
 			return err
 		}
 		j.Workspace = a.Home.Portable(dir)
-		if j.Permissions = a.Config.Permissions; yes {
+		// Not the configured default: that is for sessions with a person present.
+		j.Permissions = strings.Join(append([]string{home.ApproveReads}, allow...), "+")
+		if yes {
 			j.Permissions = home.ApproveAll
+		}
+		if _, _, err := home.SplitPermissions(j.Permissions); err != nil {
+			return err
 		}
 		if j.SessionID != "" {
 			s, err := a.Store.Session(ctx, j.SessionID)
@@ -179,13 +199,13 @@ func (a *app) jobCommand() *cobra.Command {
 				return err
 			}
 			w := table(c.OutOrStdout())
-			fmt.Fprintln(w, "NAME\tSCHEDULE\tNEXT RUN\tBACKEND\tFAILURES\tPROMPT")
+			fmt.Fprintln(w, "NAME\tSCHEDULE\tNEXT RUN\tPERMISSIONS\tFAILURES\tPROMPT")
 			for _, j := range jobs {
 				next := stamp(j.NextRun)
 				if !j.Enabled {
 					next = "paused"
 				}
-				fmt.Fprintf(w, "%s\t%s (%s)\t%s\t%s\t%d\t%.50q\n", j.Name, j.Schedule, j.Timezone, next, j.Backend, j.Failures, j.Prompt)
+				fmt.Fprintf(w, "%s\t%s (%s)\t%s\t%s\t%d\t%.50q\n", j.Name, j.Schedule, j.Timezone, next, j.Permissions, j.Failures, j.Prompt)
 			}
 			return w.Flush()
 		})},

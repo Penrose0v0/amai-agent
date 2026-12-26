@@ -56,7 +56,7 @@ func TestLoadConfig(t *testing.T) {
 	}
 	for body, want := range map[string]string{
 		"defualt_backend = \"pi\"":       "unknown keys",
-		"permissions = \"yolo\"":         "invalid permissions",
+		"permissions = \"yolo\"":         "unknown permissions",
 		"turn_timeout = \"-3s\"":         "must be positive",
 		"[amai]\nenabled = true":         "exactly one",
 		"[memory]\nrecall_limit = \"x\"": "recall_limit",

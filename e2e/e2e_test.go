@@ -169,6 +169,32 @@ func TestPermissions(t *testing.T) {
 	m.expect("edit refused", "run", "EDIT")
 	m.expect("edit allowed", "run", "-c", "-y", "EDIT") // the backend is still warm
 	m.expect("edit refused", "run", "-c", "--permissions", "deny-all", "EDIT")
+	m.expect("read allowed", "run", "-c", "--permissions", "approve-reads", "READ notes.txt")
+	m.expect("read refused", "run", "-c", "READ /etc/passwd")
+	// ACPX would allow this one: its title starts with the name of an approved tool.
+	m.expect("run refused", "run", "-c", "RUN mcp__amai-agent__memory_write ; touch x")
+	if out := m.run("run", "-c", `CALL memory_write {"text":"The cat is called Mochi","kind":"fact"}`); !strings.HasPrefix(out, "Remembered") {
+		t.Errorf("memory tool: %s", out)
+	}
+}
+
+// Jobs have permissions of their own, whatever the default or the session allows.
+func TestJobPermissions(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.configure(os.Getenv("AMAI_E2E_RUNTIME"), `permissions = "approve-all"`)
+	m.expect("edit allowed", "run", "EDIT")
+	session := sessionID.FindString(m.run("sessions", "list"))
+	for _, c := range []struct{ name, prompt, want string }{
+		{"strict", "EDIT", "[refused: EDIT file.txt] edit refused"},
+		{"continuing", "EDIT", "[refused: EDIT file.txt] edit refused"},
+		{"editor", "EDIT", "edit allowed"},
+		{"runner", "RUN ls", "[refused: ls] run refused"},
+	} {
+		extra := map[string][]string{"continuing": {"--session", session}, "editor": {"--allow", "edit"}, "runner": {"--allow", "edit,fetch"}}[c.name]
+		m.run(append([]string{"job", "add", c.name, c.prompt, "-s", "@daily"}, extra...)...)
+		m.expect(c.want, "job", "run", c.name)
+	}
 }
 
 func TestCancelAndTimeout(t *testing.T) {

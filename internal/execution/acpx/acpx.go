@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +41,7 @@ type MCPServer struct {
 type Layer struct {
 	Home    home.Home
 	Config  home.Config
+	Self    string // this program, to be started as the relay
 	Servers func(execution.Session) []MCPServer
 }
 
@@ -212,6 +214,9 @@ func (l *Layer) prepare(s execution.Session, withTools bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if withTools {
+		a.Argv = append([]string{l.Self, RelayCommand, "--"}, a.Argv...)
+	}
 	if err := writeJSON(filepath.Join(l.acpxHome(s.Backend, withTools), ".acpx", "config.json"), map[string]any{
 		"agents": map[string]agent{s.Backend: a},
 	}); err != nil {
@@ -239,11 +244,13 @@ func (l *Layer) prepare(s execution.Session, withTools bool) ([]string, error) {
 			return nil, err
 		}
 	}
-	policy, err := json.Marshal(map[string]any{"autoApprove": approvedTools(servers)})
+	mode, _, err := home.SplitPermissions(s.Permissions)
 	if err != nil {
 		return nil, err
 	}
-	return append(args, "--mcp-config", mcpFile, "--permission-policy", string(policy), "--"+s.Permissions, s.Backend), nil
+	// The mode only governs what agents ask ACPX itself to do (its fs methods).
+	// Permission requests never reach it: the relay brings them to our gate.
+	return append(args, "--mcp-config", mcpFile, "--"+mode, s.Backend), nil
 }
 
 func acpServers(servers []MCPServer) []map[string]any {
@@ -271,17 +278,6 @@ func piServers(servers []MCPServer) map[string]any {
 	return out
 }
 
-func approvedTools(servers []MCPServer) []string {
-	out := []string{}
-	for _, s := range servers {
-		for _, tool := range s.Tools {
-			// Claude Code's name for MCP tools, and Codex's.
-			out = append(out, "mcp__"+s.Name+"__"+tool, "mcp."+s.Name+"."+tool)
-		}
-	}
-	return out
-}
-
 func writeJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -298,7 +294,7 @@ func writeJSON(path string, v any) error {
 
 // environ is the user's environment without the traces of an enclosing agent
 // session, which would make a nested Claude Code misbehave.
-func environ(acpxHome string) []string {
+func environ(acpxHome, gate string) []string {
 	keep := []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR"}
 	var env []string
 	for _, kv := range os.Environ() {
@@ -308,12 +304,12 @@ func environ(acpxHome string) []string {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "HOME="+acpxHome)
+	return append(env, "HOME="+acpxHome, gateVar+"="+gate)
 }
 
-func (l *Layer) command(ctx context.Context, acpxHome string, args []string) *exec.Cmd {
+func (l *Layer) command(ctx context.Context, acpxHome, gate string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, loadLocated(l.Home).Node, args...)
-	cmd.Env = environ(acpxHome)
+	cmd.Env = environ(acpxHome, gate)
 	// Its own process group: Ctrl-C reaches us, and we ask ACPX to cancel.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
@@ -321,7 +317,13 @@ func (l *Layer) command(ctx context.Context, acpxHome string, args []string) *ex
 	return cmd
 }
 
-func (l *Layer) Prompt(ctx context.Context, s execution.Session, resume, text string, emit func(execution.Event)) (execution.Result, error) {
+func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {
+	var mu sync.Mutex // events come from the message stream and from the gate
+	emit := func(e execution.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		t.Emit(e)
+	}
 	args, err := l.prepare(s, true)
 	if err != nil {
 		return execution.Result{}, err
@@ -332,10 +334,19 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, resume, text st
 	if err != nil {
 		return execution.Result{}, err
 	}
-	if ensured && resume != "" {
+	if ensured && t.Resume != "" {
 		return execution.Result{}, execution.ErrContextLost // ACPX has no record: new machine, or its state was cleared
 	}
-	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), append(args, "prompt", "-s", s.Name, "--file", "-"), resume, text, emit)
+	gate, err := l.newGate(s, t.Approve, t.Emit, &mu)
+	if err != nil {
+		return execution.Result{}, err
+	}
+	closeGate, err := gate.listen(ctx, l.gatePath(s))
+	if err != nil {
+		return execution.Result{}, err
+	}
+	defer closeGate()
+	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), l.gatePath(s), append(args, "prompt", "-s", s.Name, "--file", "-"), t.Resume, t.Text, emit)
 }
 
 func (l *Layer) Exec(ctx context.Context, s execution.Session, text string) (execution.Result, error) {
@@ -345,13 +356,13 @@ func (l *Layer) Exec(ctx context.Context, s execution.Session, text string) (exe
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(l.Config.TurnTimeout), execution.ErrTimeout)
 	defer cancel()
-	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, false), append(args, "exec", "--file", "-"), "", text, func(execution.Event) {})
+	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, false), "", append(args, "exec", "--file", "-"), "", text, func(execution.Event) {})
 }
 
 // ensure makes sure ACPX has a record for the session and reports whether it
 // had to create one.
 func (l *Layer) ensure(ctx context.Context, s execution.Session, args []string) (created bool, err error) {
-	cmd := l.command(ctx, l.acpxHome(s.Backend, true), append(slices.Clone(args), "sessions", "ensure", "--name", s.Name))
+	cmd := l.command(ctx, l.acpxHome(s.Backend, true), l.gatePath(s), append(slices.Clone(args), "sessions", "ensure", "--name", s.Name))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -378,10 +389,10 @@ func (l *Layer) ensure(ctx context.Context, s execution.Session, args []string) 
 }
 
 // run executes a prompt command and interprets its ACP message stream.
-func (l *Layer) run(ctx context.Context, backend, acpxHome string, args []string, resume, text string, emit func(execution.Event)) (execution.Result, error) {
+func (l *Layer) run(ctx context.Context, backend, acpxHome, gate string, args []string, resume, text string, emit func(execution.Event)) (execution.Result, error) {
 	ctx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
-	cmd := l.command(ctx, acpxHome, args)
+	cmd := l.command(ctx, acpxHome, gate, args)
 	cmd.Stdin = strings.NewReader(text)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -392,7 +403,7 @@ func (l *Layer) run(ctx context.Context, backend, acpxHome string, args []string
 	if err := cmd.Start(); err != nil {
 		return execution.Result{}, err
 	}
-	st := stream{resume: resume, emit: emit, requests: map[string]string{}}
+	st := stream{resume: resume, emit: emit}
 	reader := bufio.NewReader(stdout)
 	for {
 		line, rerr := reader.ReadBytes('\n')
@@ -414,10 +425,6 @@ func (l *Layer) run(ctx context.Context, backend, acpxHome string, args []string
 	}
 	if st.failure != nil {
 		return st.result(), st.failure.asError(backend)
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 5 && st.stop != "" {
-		err = nil // the turn finished, but every permission request was refused
 	}
 	if err != nil {
 		return st.result(), fmt.Errorf("acpx: %w: %s", err, tail(stderr.Bytes(), 500))

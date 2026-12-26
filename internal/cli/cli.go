@@ -18,6 +18,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/ergochat/readline"
 	"github.com/spf13/cobra"
 
 	"amai-agent/internal/amai"
@@ -78,6 +79,9 @@ func newRoot(a *app) *cobra.Command {
 	root.Flags().AddFlagSet(chat.Flags())
 	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(),
 		a.setupCommand(), a.loginCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
+		&cobra.Command{Use: acpx.RelayCommand, Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
+			return acpx.Relay(args[1:]) // after "--"
+		}},
 		&cobra.Command{Use: "version", Short: "Print the version", Args: cobra.NoArgs, Run: func(c *cobra.Command, _ []string) {
 			fmt.Fprintln(c.OutOrStdout(), a.version)
 		}})
@@ -110,7 +114,7 @@ func (a *app) open() error {
 	if err != nil {
 		return err
 	}
-	a.layer = &acpx.Layer{Home: h, Config: cfg, Servers: func(s execution.Session) []acpx.MCPServer {
+	a.layer = &acpx.Layer{Home: h, Config: cfg, Self: self, Servers: func(s execution.Session) []acpx.MCPServer {
 		servers := []acpx.MCPServer{{
 			Name:    mcpserver.Name,
 			Command: []string{self, "--home", h.Root, "mcp"},
@@ -154,7 +158,7 @@ func (f *sessionFlags) register(c *cobra.Command) {
 	fl.StringVarP(&f.backend, "backend", "b", "", "claude, codex, pi, or a configured name")
 	fl.StringVarP(&f.model, "model", "m", "", "model, as the backend names it")
 	fl.StringVarP(&f.dir, "dir", "C", "", "workspace (default: the current directory)")
-	fl.StringVar(&f.permissions, "permissions", "", "approve-reads, approve-all or deny-all")
+	fl.StringVar(&f.permissions, "permissions", "", "approve-reads (ask about the rest), approve-all or deny-all")
 	fl.BoolVarP(&f.yes, "yes", "y", false, "approve every tool call (same as --permissions approve-all)")
 	fl.StringVarP(&f.resume, "resume", "r", "", "continue the session with this id")
 	fl.BoolVarP(&f.cont, "continue", "c", false, "continue the latest session of this workspace")
@@ -211,8 +215,8 @@ func (a *app) session(ctx context.Context, f sessionFlags, origin string) (store
 		return s, err
 	}
 	if f.permissions != "" {
-		if !home.ValidPermissions(f.permissions) {
-			return s, fmt.Errorf("invalid permissions %q", f.permissions)
+		if _, _, err := home.SplitPermissions(f.permissions); err != nil {
+			return s, err
 		}
 		s.Permissions = f.permissions
 	}
@@ -273,11 +277,24 @@ func (a *app) runCommand() *cobra.Command {
 			return err
 		}
 		p := newPrinter(c.OutOrStdout(), c.ErrOrStderr())
-		emit := p.event
-		if asJSON {
-			emit = nil
+		var m store.Message
+		turn := func(ctx context.Context, o orchestrator.TurnOptions) (err error) {
+			m, err = a.Turn(ctx, s.ID, prompt, o)
+			return err
 		}
-		m, err := a.Turn(c.Context(), s.ID, prompt, emit)
+		switch {
+		case asJSON:
+			err = turn(c.Context(), orchestrator.TurnOptions{})
+		case canAsk():
+			rl, rerr := readline.NewFromConfig(&readline.Config{})
+			if rerr != nil {
+				return rerr
+			}
+			defer rl.Close()
+			err = newApprover(rl, p).watch(c.Context(), turn)
+		default:
+			err = turn(c.Context(), orchestrator.TurnOptions{Emit: p.event})
+		}
 		p.end()
 		if err != nil {
 			return err

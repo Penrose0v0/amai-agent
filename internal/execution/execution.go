@@ -13,10 +13,34 @@ type Session struct {
 	Backend     string
 	Model       string // empty: the backend's default
 	Workspace   string // absolute directory
-	Permissions string // home.ApproveReads, ApproveAll or DenyAll
+	Permissions string // see home.SplitPermissions
 	Name        string // unique per conversation and generation
 	Tag         string // conversation id, passed to the memory tools
 	Scope       string // memory scope, passed to the memory tools
+}
+
+// Turn is one prompt to a session.
+type Turn struct {
+	Text string
+	// Resume is the SessionID of the previous turn, or empty for a session that
+	// has not been prompted yet.
+	Resume string
+	// Emit receives events as they happen. Emit and Approve are never called
+	// at the same time.
+	Emit func(Event)
+	// Approve asks whether an action that the session's permissions do not cover
+	// may run. It is nil when nobody is there to ask; the action is then refused.
+	Approve func(context.Context, Permission) bool
+}
+
+// Permission describes an action that needs approval.
+type Permission struct {
+	Title  string // one line, as the backend names it
+	Detail string // everything known about the action, for the user to judge
+	// Grant says what approving this kind of action for the rest of the session
+	// would cover. Two actions with the same grant are interchangeable. It is
+	// empty if the action can only be approved one at a time.
+	Grant string
 }
 
 // Event is something that happened during a turn.
@@ -30,7 +54,7 @@ type EventType string
 const (
 	EventText       EventType = "text"       // a piece of the answer
 	EventTool       EventType = "tool"       // a tool call started
-	EventDenied     EventType = "denied"     // a tool call was refused by the permission mode
+	EventDenied     EventType = "denied"     // a tool call was refused
 	EventCompaction EventType = "compaction" // the backend compacted its context
 	EventNotice     EventType = "notice"     // something the user should know
 )
@@ -45,11 +69,10 @@ type Result struct {
 
 // Layer runs turns on agent backends.
 type Layer interface {
-	// Prompt runs one turn. resume is the SessionID of the previous turn, or
-	// empty for a session that has not been prompted yet. If the backend can no
-	// longer continue that session, Prompt returns ErrContextLost without
-	// letting the turn run against an empty context.
-	Prompt(ctx context.Context, s Session, resume, text string, emit func(Event)) (Result, error)
+	// Prompt runs one turn. If the backend can no longer continue the session,
+	// it returns ErrContextLost without letting the turn run against an empty
+	// context.
+	Prompt(ctx context.Context, s Session, t Turn) (Result, error)
 	// Exec runs one prompt in a throwaway session with no tools approved.
 	Exec(ctx context.Context, s Session, text string) (Result, error)
 }

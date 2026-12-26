@@ -1,0 +1,250 @@
+package acpx
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+
+	"amai-agent/internal/execution"
+	"amai-agent/internal/home"
+)
+
+// gate decides the permission requests of one turn. It lives in the process
+// that runs the turn, where the session's permissions and the user are.
+type gate struct {
+	mode      string
+	kinds     []string // actions allowed on top of the mode
+	tools     []string // full names of tools that need no approval
+	workspace string
+	readable  []string // directories that may be read without asking
+
+	mu      *sync.Mutex // held while asking or emitting
+	approve func(context.Context, execution.Permission) bool
+	emit    func(execution.Event)
+}
+
+// permissionRequest is the part of ACP's session/request_permission we use.
+type permissionRequest struct {
+	ToolCall struct {
+		Name      string         `json:"name"`
+		Title     string         `json:"title"`
+		Kind      string         `json:"kind"`
+		RawInput  map[string]any `json:"rawInput"`
+		Locations []location     `json:"locations"`
+	} `json:"toolCall"`
+}
+
+type location struct {
+	Path string `json:"path"`
+}
+
+func (l *Layer) newGate(s execution.Session, approve func(context.Context, execution.Permission) bool, emit func(execution.Event), mu *sync.Mutex) (*gate, error) {
+	mode, kinds, err := home.SplitPermissions(s.Permissions)
+	if err != nil {
+		return nil, err
+	}
+	g := &gate{mode: mode, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir()},
+		mu: mu, approve: approve, emit: emit}
+	for _, srv := range l.Servers(s) {
+		for _, tool := range srv.Tools {
+			g.tools = append(g.tools, "mcp__"+srv.Name+"__"+tool)
+		}
+	}
+	return g, nil
+}
+
+// gatePath is short, because socket paths are limited to about 100 bytes, and
+// the same for every process, because a warm agent outlives the one that
+// started it.
+func (l *Layer) gatePath(s execution.Session) string {
+	hash := func(v string) string {
+		sum := sha256.Sum256([]byte(v))
+		return hex.EncodeToString(sum[:8])
+	}
+	return filepath.Join("/tmp", "amai-agent-"+hash(l.Home.Root), hash(s.Name+"/"+s.Backend)+".sock")
+}
+
+// listen serves requests until the returned function is called.
+func (g *gate) listen(ctx context.Context, path string) (func(), error) {
+	dir := filepath.Dir(path)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	// Whoever can write here can approve actions.
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s is not a private directory of this user", dir)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) { // left behind by a crash; the session lock is ours
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() { g.serve(ctx, conn) })
+		}
+	})
+	return func() {
+		cancel()
+		ln.Close()
+		wg.Wait()
+	}, nil
+}
+
+func (g *gate) serve(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	dec := json.NewDecoder(conn)
+	var req permissionRequest
+	if dec.Decode(&req) != nil {
+		return
+	}
+	go func() { // the relay hangs up when the question is withdrawn
+		_, _ = io.Copy(io.Discard, conn)
+		cancel()
+	}()
+	_ = json.NewEncoder(conn).Encode(g.decide(ctx, req)) // a relay that is gone has already refused
+}
+
+func (g *gate) decide(ctx context.Context, req permissionRequest) bool {
+	if g.allowed(req) {
+		return true
+	}
+	p := g.describe(req)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	if g.mode == home.ApproveReads && g.approve != nil && g.approve(ctx, p) && ctx.Err() == nil {
+		return true // an answer that comes after the question was withdrawn does not count
+	}
+	g.emit(execution.Event{Type: execution.EventDenied, Text: p.Title})
+	return false
+}
+
+// allowed applies the session's permissions. Everything is matched exactly and
+// on fields the model does not control: a shell command's title is its text.
+func (g *gate) allowed(req permissionRequest) bool {
+	call := req.ToolCall
+	if call.Kind != "execute" && slices.Contains(g.tools, call.Name) {
+		return true
+	}
+	switch g.mode {
+	case home.ApproveAll:
+		return true
+	case home.ApproveReads:
+		return slices.Contains(g.kinds, call.Kind) || (call.Kind == "read" || call.Kind == "search") && g.inside(req, g.readable...)
+	}
+	return false
+}
+
+// inside reports whether an action names its files and all are in the given
+// directories, after following symbolic links.
+func (g *gate) inside(req permissionRequest, dirs ...string) bool {
+	for _, loc := range req.ToolCall.Locations {
+		path := loc.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(g.workspace, path)
+		}
+		path = resolve(path)
+		if !slices.ContainsFunc(dirs, func(dir string) bool {
+			rel, err := filepath.Rel(resolve(dir), path)
+			return err == nil && filepath.IsLocal(rel)
+		}) {
+			return false
+		}
+	}
+	return len(req.ToolCall.Locations) > 0
+}
+
+// resolve follows symbolic links in the part of a path that exists.
+func resolve(path string) string {
+	path = filepath.Clean(path)
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(resolve(parent), filepath.Base(path))
+}
+
+func (g *gate) describe(req permissionRequest) execution.Permission {
+	call := req.ToolCall
+	p := execution.Permission{Title: call.Title}
+	if p.Title == "" {
+		p.Title = call.Name
+	}
+	text := func(key string) string { v, _ := call.RawInput[key].(string); return v }
+
+	var detail strings.Builder
+	for _, loc := range call.Locations {
+		fmt.Fprintf(&detail, "path: %s\n", loc.Path)
+	}
+	for _, key := range slices.Sorted(maps.Keys(call.RawInput)) {
+		v, ok := call.RawInput[key].(string)
+		if !ok {
+			data, err := json.Marshal(call.RawInput[key])
+			if err != nil {
+				continue
+			}
+			v = string(data)
+		}
+		if v != p.Title && !slices.ContainsFunc(call.Locations, func(l location) bool { return l.Path == v }) {
+			fmt.Fprintf(&detail, "%s: %s\n", key, v)
+		}
+	}
+	p.Detail = strings.TrimSpace(detail.String())
+
+	switch {
+	case call.Kind == "edit" && g.inside(req, g.workspace) && !hidden(req, g.workspace):
+		p.Grant = "editing files in " + g.workspace
+	case call.Kind == "execute" && text("command") != "":
+		p.Grant = "running exactly: " + text("command")
+	case call.Kind == "fetch" && text("url") != "":
+		if u, err := url.Parse(text("url")); err == nil && u.Host != "" {
+			p.Grant = "fetching from " + u.Host
+		}
+	case (call.Kind == "fetch" || strings.HasPrefix(call.Name, "mcp__")) && call.Name != "":
+		p.Grant = "using " + call.Name
+	}
+	return p
+}
+
+// hidden reports whether an action touches a file such as .git/hooks/pre-commit
+// or .claude/settings.json, where an edit can amount to running code.
+func hidden(req permissionRequest, workspace string) bool {
+	return slices.ContainsFunc(req.ToolCall.Locations, func(l location) bool {
+		rel, err := filepath.Rel(resolve(workspace), resolve(l.Path))
+		return err != nil || strings.HasPrefix(rel, ".") || strings.Contains(rel, "/.")
+	})
+}

@@ -11,7 +11,7 @@ import (
 func play(t *testing.T, resume, lines string) (*stream, []execution.Event, error) {
 	t.Helper()
 	var events []execution.Event
-	s := &stream{resume: resume, emit: func(e execution.Event) { events = append(events, e) }, requests: map[string]string{}}
+	s := &stream{resume: resume, emit: func(e execution.Event) { events = append(events, e) }}
 	for line := range strings.Lines(strings.TrimSpace(lines)) {
 		if err := s.handle([]byte(line)); err != nil {
 			return s, events, err
@@ -28,10 +28,6 @@ not json
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"Hel"}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"lo"}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"tool_call","title":"Write x","content":[]}}}
-{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"S","toolCall":{"title":"Write x"},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}
-{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"n"}}}
-{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"S","toolCall":{"title":"Read y"},"options":[{"optionId":"y","kind":"allow_once"}]}}
-{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"y"}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"compaction_update","status":"completed"}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"agent_message_chunk","messageId":"b","content":{"type":"text","text":"Done"}}}}
 {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}`)
@@ -45,7 +41,7 @@ not json
 	for _, e := range events {
 		kinds = append(kinds, string(e.Type))
 	}
-	if got := strings.Join(kinds, " "); got != "text text tool denied compaction text" {
+	if got := strings.Join(kinds, " "); got != "text text tool compaction text" {
 		t.Errorf("events %q", got)
 	}
 }

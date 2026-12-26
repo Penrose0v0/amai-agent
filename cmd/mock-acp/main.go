@@ -6,7 +6,9 @@
 //
 //	SEEN <word>          answers yes or no: did this session ever receive <word>?
 //	CALL <tool> <json>   asks permission, then calls the amai-agent MCP tool
-//	EDIT                 asks permission to edit a file, reports the decision
+//	EDIT [path]          asks permission to edit a file, reports the decision
+//	READ <path>          asks permission to read a file, reports the decision
+//	RUN <command>        asks permission to run a command, reports the decision
 //	SLEEP                waits until cancelled
 //	anything else        is echoed
 //
@@ -231,14 +233,26 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 	case "SLEEP":
 		<-ctx.Done()
 		return ""
-	case "EDIT":
-		if s.ask(id, "Edit file.txt", "edit") {
-			return "edit allowed"
+	case "EDIT", "READ", "RUN":
+		what := toolCall{Name: "Bash", Title: rest, Kind: "execute", RawInput: map[string]any{"command": rest}}
+		if verb != "RUN" {
+			if rest == "" {
+				rest = "file.txt"
+			}
+			if !filepath.IsAbs(rest) {
+				rest = filepath.Join(sess.cwd, rest)
+			}
+			what = toolCall{Name: verb, Title: verb + " " + filepath.Base(rest), Kind: strings.ToLower(verb), RawInput: map[string]any{"file_path": rest},
+				Locations: []map[string]string{{"path": rest}}}
 		}
-		return "edit refused"
+		if s.ask(id, what) {
+			return strings.ToLower(verb) + " allowed"
+		}
+		return strings.ToLower(verb) + " refused"
 	case "CALL":
 		tool, args, _ := strings.Cut(rest, " ")
-		if !s.ask(id, "mcp__amai-agent__"+tool, "other") {
+		name := "mcp__amai-agent__" + tool
+		if !s.ask(id, toolCall{Name: name, Title: name, Kind: "other"}) {
 			return "tool refused"
 		}
 		out, err := call(ctx, sess, tool, json.RawMessage(args))
@@ -250,19 +264,31 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 	return "echo: " + last
 }
 
-func (s *server) ask(id, title, kind string) bool {
+type toolCall struct {
+	ID        string              `json:"toolCallId"`
+	Name      string              `json:"name"`
+	Title     string              `json:"title"`
+	Kind      string              `json:"kind"`
+	Status    string              `json:"status"`
+	RawInput  map[string]any      `json:"rawInput,omitempty"`
+	Locations []map[string]string `json:"locations,omitempty"`
+}
+
+func (s *server) ask(id string, c toolCall) bool {
 	s.mu.Lock()
 	s.nextID++
-	reqID := raw(fmt.Sprintf("ask-%d", s.nextID))
+	n := s.nextID
+	reqID := raw(fmt.Sprintf("ask-%d", n))
 	ch := make(chan json.RawMessage, 1)
 	s.waiting[string(reqID)] = ch
 	s.mu.Unlock()
-	call := fmt.Sprintf("call-%s", reqID)
-	s.update(id, map[string]any{"sessionUpdate": "tool_call", "toolCallId": call, "title": title, "kind": kind, "status": "pending"})
+	c.ID, c.Status = fmt.Sprintf("call-%d", n), "pending"
+	s.update(id, map[string]any{"sessionUpdate": "tool_call", "toolCallId": c.ID, "title": c.Title, "kind": c.Kind, "status": c.Status})
 	s.send(rpc{ID: reqID, Method: "session/request_permission", Params: raw(map[string]any{
 		"sessionId": id,
-		"toolCall":  map[string]any{"toolCallId": call, "title": title, "kind": kind},
+		"toolCall":  c,
 		"options": []map[string]string{
+			{"optionId": "always", "name": "Always allow", "kind": "allow_always"},
 			{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
 			{"optionId": "no", "name": "Reject", "kind": "reject_once"},
 		},

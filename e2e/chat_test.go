@@ -93,3 +93,41 @@ func TestChat(t *testing.T) {
 	term.write("/exit\r")
 	term.expect("remembered: 项目用 uv")
 }
+
+func TestChatApprovals(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	term := m.chat()
+	say := func(line string, want ...string) {
+		t.Helper()
+		term.write(line + "\r")
+		for _, w := range want {
+			term.expect(w)
+		}
+	}
+	term.expect("one> ")
+	say("EDIT a.txt", "? EDIT a.txt", "a.txt", "[s]ession covers: editing files in", "allow? ")
+	say("maybe", "allow? ") // not an answer
+	say("n", "refused: EDIT a.txt", "edit refused", "one> ")
+	say("EDIT a.txt", "allow? ")
+	say("y", "edit allowed", "one> ")
+	say("EDIT a.txt", "allow? ") // that was only once
+	say("s", "edit allowed", "one> ")
+	say("EDIT b.txt", "allowed earlier: EDIT b.txt", "edit allowed", "one> ")
+	say("RUN ls\x07", "allow? ") // another kind still asks
+	say("n", "run refused", "one> ")
+	say("EDIT .git/hooks/x", "allow? [y]es, [n]o") // not covered, and not for the session
+	say("n", "edit refused", "one> ")
+	say("READ a.txt", "read allowed", "one> ")
+
+	// Ctrl-C at a question refuses and ends the turn, but not the chat.
+	say("RUN ls", "allow? ")
+	term.write("\x03")
+	term.expect("stopped")
+	term.expect("one> ")
+
+	// Nothing carries over to another session.
+	say("/new", "one> ")
+	say("EDIT a.txt", "allow? ")
+	say("n", "edit refused", "one> ")
+}

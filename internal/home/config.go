@@ -18,9 +18,26 @@ const (
 	DenyAll      = "deny-all"
 )
 
-// ValidPermissions reports whether mode is a known permission mode.
-func ValidPermissions(mode string) bool {
-	return slices.Contains([]string{ApproveReads, ApproveAll, DenyAll}, mode)
+// Kinds of action that can be allowed on top of approve-reads, as in
+// "approve-reads+fetch". The names are those of the Agent Client Protocol.
+var ActionKinds = []string{"edit", "delete", "move", "execute", "fetch"}
+
+// SplitPermissions separates a permission mode from the kinds added to it.
+func SplitPermissions(p string) (mode string, kinds []string, err error) {
+	parts := strings.Split(p, "+")
+	mode, kinds = parts[0], parts[1:]
+	if !slices.Contains([]string{ApproveReads, ApproveAll, DenyAll}, mode) {
+		return "", nil, fmt.Errorf("unknown permissions %q, want approve-reads, approve-all or deny-all", p)
+	}
+	for _, k := range kinds {
+		if !slices.Contains(ActionKinds, k) {
+			return "", nil, fmt.Errorf("unknown action %q, want %s", k, strings.Join(ActionKinds, ", "))
+		}
+	}
+	if len(kinds) > 0 && mode != ApproveReads {
+		return "", nil, fmt.Errorf("permissions %q: only approve-reads can be extended", p)
+	}
+	return mode, kinds, nil
 }
 
 type Config struct {
@@ -98,7 +115,7 @@ func Defaults() Config {
 const configTemplate = `# Amai Agent configuration. Commented values are the defaults.
 
 # default_backend = "claude"        # claude | codex | pi | a name defined under [backends]
-# permissions = "approve-reads"     # approve-reads | approve-all | deny-all
+# permissions = "approve-reads"     # approve-reads (ask about the rest) | approve-all | deny-all; not for jobs
 # turn_timeout = "30m"
 # warm_ttl = "2m"                   # how long an idle execution process stays warm
 
@@ -143,8 +160,8 @@ func (h Home) LoadConfig() (Config, error) {
 		}
 		return cfg, fmt.Errorf("%s: unknown keys: %s", h.ConfigFile(), strings.Join(keys, ", "))
 	}
-	if !ValidPermissions(cfg.Permissions) {
-		return cfg, fmt.Errorf("%s: invalid permissions %q", h.ConfigFile(), cfg.Permissions)
+	if _, _, err := SplitPermissions(cfg.Permissions); err != nil {
+		return cfg, fmt.Errorf("%s: %w", h.ConfigFile(), err)
 	}
 	if cfg.Amai.Enabled && (len(cfg.Amai.Command) == 0) == (cfg.Amai.URL == "") {
 		return cfg, fmt.Errorf("%s: [amai] needs exactly one of command or url", h.ConfigFile())

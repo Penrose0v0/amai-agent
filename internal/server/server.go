@@ -213,7 +213,7 @@ func (s *api) turn(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	m, err := s.agent.Turn(r.Context(), v.ID, in.Prompt, nil)
+	m, err := s.agent.Turn(r.Context(), v.ID, in.Prompt, orchestrator.TurnOptions{})
 	if err != nil {
 		fail(w, err)
 		return
@@ -277,7 +277,7 @@ func (s *api) stream(w http.ResponseWriter, r *http.Request) {
 			var turn context.Context
 			turn, stop = context.WithCancel(ctx)
 			wg.Go(func() {
-				m, err := s.agent.Turn(turn, v.ID, in.Prompt, func(e execution.Event) { send(event{Type: e.Type, Text: e.Text}) })
+				m, err := s.agent.Turn(turn, v.ID, in.Prompt, orchestrator.TurnOptions{Emit: func(e execution.Event) { send(event{Type: e.Type, Text: e.Text}) }})
 				mu.Lock()
 				stop()
 				stop = nil

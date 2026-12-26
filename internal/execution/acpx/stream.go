@@ -3,7 +3,6 @@ package acpx
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"amai-agent/internal/execution"
@@ -62,14 +61,7 @@ type message struct {
 	Method string          `json:"method"`
 	Params struct {
 		SessionID string `json:"sessionId"`
-		ToolCall  struct {
-			Title string `json:"title"`
-		} `json:"toolCall"`
-		Options []struct {
-			OptionID string `json:"optionId"`
-			Kind     string `json:"kind"`
-		} `json:"options"`
-		Update struct {
+		Update    struct {
 			Kind      string          `json:"sessionUpdate"`
 			Content   json.RawMessage `json:"content"`
 			MessageID string          `json:"messageId"`
@@ -79,10 +71,6 @@ type message struct {
 	} `json:"params"`
 	Result struct {
 		StopReason string `json:"stopReason"`
-		Outcome    struct {
-			Outcome  string `json:"outcome"`
-			OptionID string `json:"optionId"`
-		} `json:"outcome"`
 	} `json:"result"`
 	Error *rpcError `json:"error"`
 }
@@ -100,8 +88,6 @@ type stream struct {
 	stop      string
 	compacted bool
 	failure   *rpcError
-	// requests maps open permission requests to "title\x00rejecting option ids".
-	requests map[string]string
 }
 
 func (s *stream) result() execution.Result {
@@ -125,27 +111,11 @@ func (s *stream) handle(line []byte) error {
 			return execution.ErrContextLost
 		}
 		s.prompting, s.promptID, s.session = true, id, m.Params.SessionID
-	case m.Method == "session/request_permission":
-		var reject []string
-		for _, o := range m.Params.Options {
-			if strings.HasPrefix(o.Kind, "reject") {
-				reject = append(reject, o.OptionID)
-			}
-		}
-		s.requests[id] = strings.Join(append([]string{m.Params.ToolCall.Title}, reject...), "\x00")
 	case m.Method == "session/update" && s.prompting:
 		s.update(m)
 	case m.Method == "" && m.Error != nil:
 		if id == "null" || id == "" || id == s.promptID {
 			s.failure = m.Error
-		}
-	case m.Method == "" && m.Result.Outcome.Outcome != "":
-		if req, ok := s.requests[id]; ok {
-			delete(s.requests, id)
-			parts := strings.Split(req, "\x00")
-			if m.Result.Outcome.Outcome == "cancelled" || slices.Contains(parts[1:], m.Result.Outcome.OptionID) {
-				s.emit(execution.Event{Type: execution.EventDenied, Text: parts[0]})
-			}
 		}
 	case m.Method == "" && s.prompting && id == s.promptID && m.Result.StopReason != "":
 		s.stop = m.Result.StopReason

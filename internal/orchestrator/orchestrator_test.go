@@ -25,7 +25,8 @@ type fakeLayer struct {
 	execIn string
 }
 
-func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, resume, text string, _ func(execution.Event)) (execution.Result, error) {
+func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {
+	resume, text := t.Resume, t.Text
 	f.sent, f.names, f.resume = append(f.sent, text), append(f.names, s.Backend+"/"+s.Name), append(f.resume, resume)
 	if f.reply != nil {
 		return f.reply(len(f.sent), resume)
@@ -66,7 +67,7 @@ func setup(t *testing.T) (*Agent, *fakeLayer, store.Session) {
 
 func turn(t *testing.T, a *Agent, s store.Session, prompt string) store.Message {
 	t.Helper()
-	m, err := a.Turn(t.Context(), s.ID, prompt, nil)
+	m, err := a.Turn(t.Context(), s.ID, prompt, TurnOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,13 +199,13 @@ func TestFailuresAreRecordedTruthfully(t *testing.T) {
 		return out
 	}
 	f.reply = func(int, string) (execution.Result, error) { return execution.Result{}, execution.ErrAuth }
-	if _, err := a.Turn(t.Context(), s.ID, "never delivered", nil); !errors.Is(err, execution.ErrAuth) {
+	if _, err := a.Turn(t.Context(), s.ID, "never delivered", TurnOptions{}); !errors.Is(err, execution.ErrAuth) {
 		t.Fatal(err)
 	}
 	f.reply = func(int, string) (execution.Result, error) {
 		return execution.Result{Text: "partial", SessionID: "x"}, context.Canceled
 	}
-	if _, err := a.Turn(t.Context(), s.ID, "stopped halfway", nil); !errors.Is(err, context.Canceled) {
+	if _, err := a.Turn(t.Context(), s.ID, "stopped halfway", TurnOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if got := status(); !slices.Equal(got, []string{"user:failed", "user:interrupted", "assistant:interrupted"}) {

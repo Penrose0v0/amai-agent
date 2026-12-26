@@ -19,6 +19,7 @@ import (
 	"amai-agent/internal/execution"
 	"amai-agent/internal/home"
 	"amai-agent/internal/memory"
+	"amai-agent/internal/orchestrator"
 	"amai-agent/internal/store"
 )
 
@@ -54,7 +55,7 @@ func (p *printer) event(e execution.Event) {
 	case execution.EventTool:
 		p.note("· " + e.Text)
 	case execution.EventDenied:
-		p.note("✗ refused: " + e.Text + "  (allow with /permissions approve-all, or -y)")
+		p.note("✗ refused: " + e.Text + "  (/permissions approve-all or -y allows everything)")
 	case execution.EventCompaction:
 		p.note("· the backend compacted its context")
 	default:
@@ -76,7 +77,7 @@ func (p *printer) end() {
 
 const chatHelp = `/backend <name> [model]   continue this conversation on another backend
 /model <name>             change the model
-/permissions <mode>       approve-reads, approve-all or deny-all
+/permissions <mode>       approve-reads (ask about the rest), approve-all or deny-all
 /memory [query]           list or search long-term memory
 /remember <text>          save something to long-term memory
 /sessions                 list recent sessions
@@ -91,6 +92,7 @@ type chat struct {
 	s   store.Session
 	out *printer
 	new sessionFlags // for /new
+	ask *approver
 }
 
 func (a *app) chatCommand() *cobra.Command {
@@ -120,6 +122,7 @@ func (ch *chat) loop(ctx context.Context) error {
 		return err
 	}
 	defer rl.Close()
+	ch.ask = newApprover(rl, ch.out)
 	ch.banner()
 	defer func() { ch.leave(ctx) }()
 	for {
@@ -149,8 +152,10 @@ func (ch *chat) loop(ctx context.Context) error {
 			}
 		}
 		if err := ch.interruptible(ctx, func(ctx context.Context) error {
-			_, err := ch.Turn(ctx, ch.s.ID, line, ch.out.event)
-			return err
+			return ch.ask.watch(ctx, func(ctx context.Context, o orchestrator.TurnOptions) error {
+				_, err := ch.Turn(ctx, ch.s.ID, line, o)
+				return err
+			})
 		}); err != nil {
 			ch.out.end()
 			if errors.Is(err, context.Canceled) {
@@ -248,10 +253,11 @@ func (ch *chat) command(ctx context.Context, line string) (done, handled bool, e
 		ch.s, err = ch.SwitchBackend(ctx, ch.s, ch.s.Backend, arg)
 		ch.banner()
 	case "/permissions":
-		if !home.ValidPermissions(arg) {
-			return false, true, errors.New("want approve-reads, approve-all or deny-all")
+		if _, _, err := home.SplitPermissions(arg); err != nil {
+			return false, true, err
 		}
 		ch.s.Permissions = arg
+		clear(ch.ask.granted)
 		err = ch.Store.UpdateSession(ctx, ch.s)
 		ch.banner()
 	case "/memory":
@@ -290,6 +296,7 @@ func (ch *chat) command(ctx context.Context, line string) (done, handled bool, e
 		}
 		ch.leave(ctx)
 		ch.s = next
+		clear(ch.ask.granted)
 		ch.banner()
 	default:
 		return false, false, nil

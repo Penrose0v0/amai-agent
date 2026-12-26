@@ -61,8 +61,8 @@ func (a *Agent) NewSession(ctx context.Context, o Options) (store.Session, error
 	if s.Permissions == "" {
 		s.Permissions = a.Config.Permissions
 	}
-	if !home.ValidPermissions(s.Permissions) {
-		return s, fmt.Errorf("invalid permissions %q", s.Permissions)
+	if _, _, err := home.SplitPermissions(s.Permissions); err != nil {
+		return s, err
 	}
 	if s.Origin == "" {
 		s.Origin = "chat"
@@ -102,12 +102,21 @@ func (a *Agent) SwitchBackend(ctx context.Context, s store.Session, backend, mod
 	return s, a.Store.UpdateSession(ctx, s)
 }
 
+// TurnOptions say who is watching a turn. The zero value is an unattended turn.
+type TurnOptions struct {
+	Emit    func(execution.Event)
+	Approve func(context.Context, execution.Permission) bool
+	// Permissions, if set, are used instead of the session's own.
+	Permissions string
+}
+
 // Turn sends a prompt to the session's backend and records both sides.
-func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, emit func(execution.Event)) (store.Message, error) {
+func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOptions) (store.Message, error) {
 	var none store.Message
 	if strings.TrimSpace(prompt) == "" {
 		return none, errors.New("the prompt is empty")
 	}
+	emit := o.Emit
 	if emit == nil {
 		emit = func(execution.Event) {}
 	}
@@ -139,6 +148,10 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, emit func(ex
 			}
 		}
 	}
+	permissions := s.Permissions
+	if o.Permissions != "" {
+		permissions = o.Permissions
+	}
 	native, err := a.Store.Native(ctx, s.ID, s.Backend)
 	if err != nil {
 		return none, err
@@ -162,9 +175,9 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, emit func(ex
 			return none, errors.Join(cerr, a.Store.SetStatus(context.WithoutCancel(ctx), s.ID, seq, store.Failed))
 		}
 		result, err = a.Layer.Prompt(ctx, execution.Session{
-			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: s.Permissions, Tag: s.ID, Scope: scope,
+			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
 			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
-		}, native.SessionID, text, emit)
+		}, execution.Turn{Text: text, Resume: native.SessionID, Emit: emit, Approve: o.Approve})
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
 			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}
