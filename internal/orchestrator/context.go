@@ -37,7 +37,7 @@ Your long-term memory is kept by Amai Agent and shared by every backend this con
 
 const amaiText = `
 # Personal memory
-Information about the user personally (their activity, history, people, screen) belongs to Amai and is available through the amai MCP tools when it is online. Look it up there; do not copy it into your long-term memory. If the tools are missing or fail, carry on without them.
+Amai keeps what the user personally did, saw and said on their devices: activity, projects, people, preferences, plans. It is available through the amai MCP tools when it is online. Look there on your own, without being told to and without asking first, whenever an answer depends on the user or on something they came across before, also if they only hint at it ("the paper from yesterday"). What you need may be in either memory: if one has nothing, try the other. Do not copy it into your long-term memory. If the tools are missing or fail, carry on without them.
 `
 
 // message decides what to send for a prompt. A slash command only works as the

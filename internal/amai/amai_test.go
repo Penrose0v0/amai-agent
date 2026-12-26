@@ -2,8 +2,12 @@ package amai
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,33 +19,36 @@ import (
 // fakeAmai offers one real tool name and one that must not be passed on.
 func fakeAmai(t *testing.T, token string) *httptest.Server {
 	t.Helper()
+	ts := httptest.NewServer(fakeHandler(token))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func fakeHandler(token string) http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "amai", Version: "1"}, nil)
 	for _, name := range []string{"search_memory", "delete_everything"} {
-		mcp.AddTool(srv, &mcp.Tool{Name: name}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
+		mcp.AddTool(srv, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
 			Query string `json:"query"`
 		}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "found " + in.Query}}}, nil, nil
 		})
 	}
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true}) // as Amai's
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
 		handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(ts.Close)
-	return ts
+	})
 }
 
 func connect(t *testing.T, u *Upstream) *mcp.ClientSession {
 	t.Helper()
-	srv := newProxy("")
-	if upstream, tools := u.attach(t.Context()); upstream != nil {
-		t.Cleanup(func() { upstream.Close() })
-		forward(srv, upstream, tools)
-	}
+	srv, l := newProxy(""), &link{to: u}
+	t.Cleanup(func() { l.drop(nil) })
+	_, tools := l.offer(t.Context())
+	l.forward(srv, tools)
 	here, there := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(t.Context(), there, nil); err != nil {
 		t.Fatal(err)
@@ -77,6 +84,16 @@ func TestProxyForwardsKnownTools(t *testing.T) {
 	if res := call(); !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "not available") {
 		t.Fatalf("after Amai went away: %+v", res)
 	}
+	again := httptest.NewUnstartedServer(fakeHandler("tok"))
+	again.Listener.Close()
+	if again.Listener, err = net.Listen("tcp", amai.Listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	again.Start()
+	t.Cleanup(again.Close)
+	if res := call(); res.IsError {
+		t.Fatalf("after Amai came back: %+v", res.Content[0])
+	}
 }
 
 func TestProxyIsHealthyWhileAmaiIsOffline(t *testing.T) {
@@ -91,6 +108,36 @@ func TestProxyIsHealthyWhileAmaiIsOffline(t *testing.T) {
 		if err != nil || len(list.Tools) != 0 {
 			t.Errorf("%s: %+v, %v", name, list, err)
 		}
+	}
+}
+
+// Amai on another machine signs its certificate itself.
+func TestOnlyTheKnownCertificateIsAccepted(t *testing.T) {
+	ts := httptest.NewTLSServer(fakeHandler("tok"))
+	t.Cleanup(ts.Close)
+	h := home.Home{Root: t.TempDir()}
+	if err := h.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := home.WriteFile(filepath.Join(h.CredentialsDir(), "amai.token"), []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(ts.Certificate().Raw)
+	for fingerprint, want := range map[string]string{
+		hex.EncodeToString(sum[:]): "",
+		strings.Repeat("ab", 32):   "another one",
+		"":                         "certificate", // is not one that everybody trusts
+	} {
+		u, err := Configured(h, home.AmaiConfig{Enabled: true, URL: ts.URL, Fingerprint: fingerprint, TokenFile: "amai.token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tools, err := u.Probe(t.Context()); want == "" && (err != nil || len(tools) != 2) || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, %v", fingerprint, tools, err)
+		}
+	}
+	if _, err := Configured(h, home.AmaiConfig{Enabled: true, URL: ts.URL, Fingerprint: "abc"}); err == nil {
+		t.Error("half a fingerprint went unnoticed")
 	}
 }
 

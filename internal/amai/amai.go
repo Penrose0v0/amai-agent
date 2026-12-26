@@ -1,13 +1,15 @@
 // Package amai connects the optional Amai integration: the user's personal
 // memory, read through Amai's own MCP server. Amai decides what this client may
 // see; nothing is copied or cached here, and everything else works without it.
-//
-// The planned live context interface (screen, selection, current window) is
-// described in docs/amai-integration.md. It is not implemented.
 package amai
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -41,6 +43,7 @@ type Upstream struct {
 	command []string
 	url     string
 	token   string
+	http    http.RoundTripper // nil: the default one
 }
 
 // Configured returns Amai's server, or nil if the integration is off.
@@ -60,14 +63,40 @@ func Configured(h home.Home, cfg home.AmaiConfig) (*Upstream, error) {
 		}
 		u.token = strings.TrimSpace(string(token))
 	}
+	if cfg.URL != "" && cfg.Fingerprint != "" {
+		var err error
+		if u.http, err = pinned(cfg.Fingerprint); err != nil {
+			return nil, err
+		}
+	}
 	return u, nil
+}
+
+// pinned accepts the one certificate that Amai was set up with and no other.
+// Amai signs it itself, so there is nobody else who could vouch for it.
+func pinned(fingerprint string) (http.RoundTripper, error) {
+	want, err := hex.DecodeString(strings.ReplaceAll(fingerprint, ":", ""))
+	if err != nil || len(want) != sha256.Size {
+		return nil, errors.New("[amai] fingerprint: want the SHA-256 of a certificate as 64 hexadecimal digits")
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	// A machine that went to sleep does not say goodbye.
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
+	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
+		if got := sha256.Sum256(s.PeerCertificates[0].Raw); !bytes.Equal(got[:], want) {
+			return errors.New("this is not the Amai that was set up here: its certificate is another one")
+		}
+		return nil
+	}}
+	return t, nil
 }
 
 func (u *Upstream) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	var transport mcp.Transport
 	if u.url != "" {
 		transport = &mcp.StreamableClientTransport{Endpoint: u.url, MaxRetries: -1, DisableStandaloneSSE: true,
-			HTTPClient: &http.Client{Transport: bearer(u.token)}}
+			HTTPClient: &http.Client{Transport: bearer{u.token, cmp.Or(u.http, http.DefaultTransport)}}}
 	} else {
 		transport = &mcp.CommandTransport{Command: exec.Command(u.command[0], u.command[1:]...)}
 	}
@@ -118,27 +147,24 @@ func (u *Upstream) Probe(ctx context.Context) ([]string, error) {
 func (u *Upstream) Proxy(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	conn, list := u.attach(ctx)
-	instructions := ""
-	if conn != nil {
-		instructions = conn.InitializeResult().Instructions
-	}
+	l := &link{to: u}
+	defer l.drop(nil)
+	instructions, tools := l.offer(ctx)
 	srv := newProxy(instructions)
+	l.forward(srv, tools)
 	var background sync.WaitGroup
 	defer background.Wait()
 	defer cancel()
 	background.Go(func() {
-		for conn == nil { // Amai may be started, or give access, later
+		for len(tools) == 0 { // Amai may be started, or give access, later
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(retryEvery):
-				conn, list = u.attach(ctx)
+				_, tools = l.offer(ctx)
+				l.forward(srv, tools)
 			}
 		}
-		defer conn.Close()
-		forward(srv, conn, list)
-		<-ctx.Done()
 	})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
@@ -149,30 +175,64 @@ func newProxy(instructions string) *mcp.Server {
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}}})
 }
 
-// attach connects and lists the tools, or returns nil if Amai is not available.
-func (u *Upstream) attach(ctx context.Context) (*mcp.ClientSession, []*mcp.Tool) {
-	conn, err := u.connect(ctx)
+// link is a proxy's connection to Amai. It is made when it is needed and made
+// anew after it broke, for example because Amai was updated.
+type link struct {
+	to   *Upstream
+	mu   sync.Mutex
+	conn *mcp.ClientSession
+}
+
+func (l *link) get(ctx context.Context) (*mcp.ClientSession, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conn == nil {
+		conn, err := l.to.connect(context.WithoutCancel(ctx)) // it outlives this call
+		if err != nil {
+			return nil, err
+		}
+		l.conn = conn
+	}
+	return l.conn, nil
+}
+
+// drop closes the connection, unless it is already another one than broken.
+func (l *link) drop(broken *mcp.ClientSession) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conn != nil && (broken == nil || l.conn == broken) {
+		l.conn.Close()
+		l.conn = nil
+	}
+}
+
+// offer returns what Amai offers, or nothing if it is not available.
+func (l *link) offer(ctx context.Context) (instructions string, tools []*mcp.Tool) {
+	conn, err := l.get(ctx)
 	if err != nil {
 		slog.Info("amai is not available", "error", err)
-		return nil, nil
+		return "", nil
 	}
 	list, err := conn.ListTools(ctx, nil)
 	if err != nil {
 		slog.Info("amai offers no tools", "error", err)
-		conn.Close()
-		return nil, nil
+		l.drop(conn)
+		return "", nil
 	}
-	return conn, list.Tools
+	return conn.InitializeResult().Instructions, list.Tools
 }
 
-// forward adds the known tools to the proxy and tells the backend.
-func forward(srv *mcp.Server, conn *mcp.ClientSession, tools []*mcp.Tool) {
+// forward adds the known tools to the proxy, which tells the backend.
+func (l *link) forward(srv *mcp.Server, tools []*mcp.Tool) {
 	for _, tool := range tools {
 		if !slices.Contains(Tools, tool.Name) {
 			continue // only what is known to be read-only
 		}
+		// Only what changes nothing is tried again: whether a call got through
+		// before the connection broke is not known.
+		retry := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 		srv.AddTool(tool, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			res, err := conn.CallTool(ctx, &mcp.CallToolParams{Name: r.Params.Name, Arguments: r.Params.Arguments})
+			res, err := l.call(ctx, &mcp.CallToolParams{Name: r.Params.Name, Arguments: r.Params.Arguments}, retry)
 			if err != nil {
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Amai is not available: " + err.Error()}}}, nil
 			}
@@ -181,12 +241,31 @@ func forward(srv *mcp.Server, conn *mcp.ClientSession, tools []*mcp.Tool) {
 	}
 }
 
-type bearer string
+func (l *link) call(ctx context.Context, p *mcp.CallToolParams, retry bool) (*mcp.CallToolResult, error) {
+	conn, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := conn.CallTool(ctx, p)
+	if err == nil || ctx.Err() != nil {
+		return res, err
+	}
+	l.drop(conn)
+	if !retry {
+		return nil, err
+	}
+	return l.call(ctx, p, false)
+}
+
+type bearer struct {
+	token string
+	http.RoundTripper
+}
 
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	if b != "" {
+	if b.token != "" {
 		r = r.Clone(r.Context())
-		r.Header.Set("Authorization", "Bearer "+string(b))
+		r.Header.Set("Authorization", "Bearer "+b.token)
 	}
-	return http.DefaultTransport.RoundTrip(r)
+	return b.RoundTripper.RoundTrip(r)
 }
