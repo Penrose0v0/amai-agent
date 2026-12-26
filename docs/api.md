@@ -12,7 +12,7 @@
 
 都用 `Authorization: Bearer <令牌>`。两种令牌不能互换：本机令牌从别处用不了，反过来也一样。拿到令牌就等于能在这台机器上执行命令。
 
-`amai-agent clients list`、`clients rm <id>` 查看和撤销其他设备。撤销立即生效，正在用的连接最迟 20 秒后断开。
+`amai-agent clients list`、`clients rm <id>` 查看和撤销其他设备。撤销立即生效：已经打开的连接也不能再发请求、不再收到事件，最迟 20 秒后断开。
 
 ### 配对
 

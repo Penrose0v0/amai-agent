@@ -177,7 +177,12 @@ type conn struct {
 
 func (f *fixture) dial() *conn {
 	f.t.Helper()
-	ws, _, err := websocket.Dial(f.t.Context(), "ws://"+f.local+"/v1/stream", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + f.token}}})
+	return f.connect(http.DefaultClient, "http://"+f.local, f.token)
+}
+
+func (f *fixture) connect(client *http.Client, base, token string) *conn {
+	f.t.Helper()
+	ws, _, err := websocket.Dial(f.t.Context(), base+"/v1/stream", &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -210,6 +215,16 @@ func (c *conn) next() event {
 		c.t.Fatal(err)
 	}
 	return e
+}
+
+// expectEnd is for a connection on which nothing arrives any more.
+func (c *conn) expectEnd() {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), 10*time.Second)
+	defer cancel()
+	if _, data, err := c.Read(ctx); err == nil || ctx.Err() != nil {
+		c.t.Errorf("still connected: %s %v", data, err)
+	}
 }
 
 func (c *conn) expect(kind execution.EventType) event {
@@ -431,12 +446,24 @@ func TestPairing(t *testing.T) {
 	if code := call(t, c, "GET", base+"/v1/pairing", secret, nil, nil); code != http.StatusNotFound {
 		t.Errorf("a client can read codes: %d", code)
 	}
+	asking, listening := f.connect(c, base, secret), f.connect(c, base, secret)
 	if err := (Clients{f.agent.Home}).Remove(list[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	if code := call(t, c, "GET", base+"/v1/sessions", secret, nil, nil); code != http.StatusUnauthorized {
 		t.Errorf("after its removal: %d", code)
 	}
+	// Nor are its open connections of any use.
+	id := f.session()
+	asking.say(map[string]any{"session": id, "prompt": "hello"})
+	asking.expectEnd()
+	if said, err := f.agent.Store.Messages(t.Context(), id, 0); err != nil || len(said) != 0 {
+		t.Errorf("a removed client started a turn: %+v %v", said, err)
+	}
+	mine := f.dial()
+	mine.say(map[string]any{"session": id, "prompt": "hello"})
+	mine.expect(eventStarted)
+	listening.expectEnd()
 
 	// Refused on this machine; three wrong codes; too many requests.
 	a, _ = ask("refuse me", hash[:])

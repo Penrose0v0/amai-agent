@@ -425,10 +425,10 @@ func (s *api) stream(w http.ResponseWriter, r *http.Request) {
 			case v := <-c.out:
 				do = func(ctx context.Context) error { return wsjson.Write(ctx, conn, v) }
 			case <-ping.C: // also how we learn that a sleeping client is gone
-				if !s.authorized(r, r.TLS != nil) {
-					return // removed in the meantime
-				}
 				do = conn.Ping
+			}
+			if !s.authorized(r, r.TLS != nil) {
+				return // removed in the meantime
 			}
 			limited, done := context.WithTimeout(ctx, writeTimeout)
 			err = do(limited)
@@ -437,7 +437,7 @@ func (s *api) stream(w http.ResponseWriter, r *http.Request) {
 	})
 	for {
 		var in request
-		if err := wsjson.Read(ctx, conn, &in); err != nil {
+		if err := wsjson.Read(ctx, conn, &in); err != nil || !s.authorized(r, r.TLS != nil) {
 			return
 		}
 		switch {
