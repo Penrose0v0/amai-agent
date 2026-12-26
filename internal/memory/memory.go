@@ -27,10 +27,9 @@ import (
 var ErrNotFound = errors.New("memory not found")
 
 const (
-	indexVersion       = 1    // bump when Tokens or the index layout changes
-	duplicateThreshold = 0.85 // token similarity above which an entry is a repeat
-	minScore           = 0.1  // low on purpose: recall is capped and labelled as only possibly relevant
-	halfLife           = 90 * 24 * time.Hour
+	indexVersion = 1   // bump when Tokens or the index layout changes
+	minScore     = 0.1 // low on purpose: recall is capped and labelled as only possibly relevant
+	halfLife     = 90 * 24 * time.Hour
 )
 
 // Memory is safe for use by several goroutines and several processes.
@@ -76,8 +75,10 @@ func (m *Memory) exclusive(fn func() error) error {
 	return fn()
 }
 
-// Add stores a new entry. If a near-identical entry is already visible from the
-// same scope, that entry is returned with created=false.
+// Add stores a new entry. If an entry that says the same in the same words is
+// already visible from the scope, that one is returned with created=false.
+// Similar wording does not count: "every Friday" and "every Monday" differ by one
+// word in twenty, and a repeat does less harm than a change that is lost.
 func (m *Memory) Add(e Entry) (saved Entry, created bool, err error) {
 	if e.Scope == "" {
 		e.Scope = Global
@@ -93,9 +94,9 @@ func (m *Memory) Add(e Entry) (saved Entry, created bool, err error) {
 		if err != nil {
 			return err
 		}
-		tokens := tokenSet(e.Text)
+		words := normalize(e.Text)
 		for _, old := range existing {
-			if old.Text == e.Text || similarity(tokens, tokenSet(old.Text)) >= duplicateThreshold {
+			if normalize(old.Text) == words {
 				saved = old
 				return nil
 			}

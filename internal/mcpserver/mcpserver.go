@@ -17,6 +17,9 @@ import (
 // Name of the server as backends see it.
 const Name = "amai-agent"
 
+// similarScore is how alike an entry must be to be pointed out after a write.
+const similarScore = 0.5
+
 // Tools lists every tool, all of which are safe to approve without asking:
 // they only reach the agent's own memory, and removal is reversible.
 var Tools = []string{"memory_search", "memory_write", "memory_update", "memory_delete", "session_history"}
@@ -101,7 +104,7 @@ func (s *Server) search(ctx context.Context, in searchIn) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Server) write(_ context.Context, in writeIn) (string, error) {
+func (s *Server) write(ctx context.Context, in writeIn) (string, error) {
 	scope := s.Scope
 	switch in.Scope {
 	case "", "project":
@@ -117,7 +120,20 @@ func (s *Server) write(_ context.Context, in writeIn) (string, error) {
 	if !created {
 		return fmt.Sprintf("Already remembered as [%s]: %s", e.ID, e.Text), nil
 	}
-	return fmt.Sprintf("Remembered as [%s] in %s.", e.ID, e.Scope), nil
+	text := fmt.Sprintf("Remembered as [%s] in %s.", e.ID, e.Scope)
+	near, err := s.Memory.Search(ctx, e.Text, 4, memory.Global, s.Scope)
+	if err != nil {
+		return "", err
+	}
+	for _, h := range near {
+		if h.ID != e.ID && h.Score >= similarScore {
+			text += fmt.Sprintf("\nSimilar entry: [%s] %s", h.ID, h.Text)
+		}
+	}
+	if strings.Contains(text, "\nSimilar entry:") {
+		text += "\nIf a similar entry is now out of date or says the same, remove it with memory_delete."
+	}
+	return text, nil
 }
 
 // own refuses entries of other projects, which the session was never shown.

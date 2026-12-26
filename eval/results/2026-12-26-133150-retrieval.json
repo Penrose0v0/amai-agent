@@ -1,0 +1,1554 @@
+{
+  "kind": "retrieval",
+  "date": "2026-12-26T13:31:50+09:00",
+  "commit": "f994e95-dirty",
+  "settings": {
+    "limits": {
+      "prompt": 6,
+      "search": 8
+    }
+  },
+  "metrics": [
+    {
+      "name": "found, 40 entries",
+      "group": "same words",
+      "value": 1,
+      "of": 12
+    },
+    {
+      "name": "found first, 40 entries",
+      "group": "same words",
+      "value": 0.917,
+      "of": 12
+    },
+    {
+      "name": "found, 40 entries",
+      "group": "all",
+      "value": 0.579,
+      "of": 38
+    },
+    {
+      "name": "found first, 40 entries",
+      "group": "all",
+      "value": 0.474,
+      "of": 38
+    },
+    {
+      "name": "share of right entries, 40 entries",
+      "group": "all",
+      "value": 0.519,
+      "of": 26
+    },
+    {
+      "name": "characters returned, 40 entries",
+      "group": "all",
+      "value": 89.375,
+      "of": 48
+    },
+    {
+      "name": "found, 40 entries",
+      "group": "other words",
+      "value": 0.25,
+      "of": 12
+    },
+    {
+      "name": "found first, 40 entries",
+      "group": "other words",
+      "value": 0.167,
+      "of": 12
+    },
+    {
+      "name": "found, 40 entries",
+      "group": "other language",
+      "value": 0.125,
+      "of": 8
+    },
+    {
+      "name": "found first, 40 entries",
+      "group": "other language",
+      "value": 0,
+      "of": 8
+    },
+    {
+      "name": "found, 40 entries",
+      "group": "changed",
+      "value": 1,
+      "of": 6
+    },
+    {
+      "name": "found first, 40 entries",
+      "group": "changed",
+      "value": 0.833,
+      "of": 6
+    },
+    {
+      "name": "new before outdated, 40 entries",
+      "group": "changed",
+      "value": 0.833,
+      "of": 6
+    },
+    {
+      "name": "outdated also returned, 40 entries",
+      "group": "changed",
+      "value": 1,
+      "of": 6
+    },
+    {
+      "name": "nothing returned, 40 entries",
+      "group": "nothing to find",
+      "value": 0.6,
+      "of": 10
+    },
+    {
+      "name": "irrelevant entries returned, 40 entries",
+      "group": "nothing to find",
+      "value": 0.6,
+      "of": 10
+    },
+    {
+      "name": "found, 1000 entries",
+      "group": "same words",
+      "value": 1,
+      "of": 12
+    },
+    {
+      "name": "found first, 1000 entries",
+      "group": "same words",
+      "value": 0.917,
+      "of": 12
+    },
+    {
+      "name": "found, 1000 entries",
+      "group": "all",
+      "value": 0.579,
+      "of": 38
+    },
+    {
+      "name": "found first, 1000 entries",
+      "group": "all",
+      "value": 0.474,
+      "of": 38
+    },
+    {
+      "name": "share of right entries, 1000 entries",
+      "group": "all",
+      "value": 0.439,
+      "of": 26
+    },
+    {
+      "name": "characters returned, 1000 entries",
+      "group": "all",
+      "value": 132.125,
+      "of": 48
+    },
+    {
+      "name": "found, 1000 entries",
+      "group": "other words",
+      "value": 0.25,
+      "of": 12
+    },
+    {
+      "name": "found first, 1000 entries",
+      "group": "other words",
+      "value": 0.167,
+      "of": 12
+    },
+    {
+      "name": "found, 1000 entries",
+      "group": "other language",
+      "value": 0.125,
+      "of": 8
+    },
+    {
+      "name": "found first, 1000 entries",
+      "group": "other language",
+      "value": 0,
+      "of": 8
+    },
+    {
+      "name": "found, 1000 entries",
+      "group": "changed",
+      "value": 1,
+      "of": 6
+    },
+    {
+      "name": "found first, 1000 entries",
+      "group": "changed",
+      "value": 0.833,
+      "of": 6
+    },
+    {
+      "name": "new before outdated, 1000 entries",
+      "group": "changed",
+      "value": 0.833,
+      "of": 6
+    },
+    {
+      "name": "outdated also returned, 1000 entries",
+      "group": "changed",
+      "value": 1,
+      "of": 6
+    },
+    {
+      "name": "nothing returned, 1000 entries",
+      "group": "nothing to find",
+      "value": 0.5,
+      "of": 10
+    },
+    {
+      "name": "irrelevant entries returned, 1000 entries",
+      "group": "nothing to find",
+      "value": 1.2,
+      "of": 10
+    },
+    {
+      "name": "found, 10000 entries",
+      "group": "same words",
+      "value": 1,
+      "of": 12
+    },
+    {
+      "name": "found first, 10000 entries",
+      "group": "same words",
+      "value": 0.917,
+      "of": 12
+    },
+    {
+      "name": "found, 10000 entries",
+      "group": "all",
+      "value": 0.579,
+      "of": 38
+    },
+    {
+      "name": "found first, 10000 entries",
+      "group": "all",
+      "value": 0.474,
+      "of": 38
+    },
+    {
+      "name": "share of right entries, 10000 entries",
+      "group": "all",
+      "value": 0.407,
+      "of": 26
+    },
+    {
+      "name": "characters returned, 10000 entries",
+      "group": "all",
+      "value": 143.604,
+      "of": 48
+    },
+    {
+      "name": "found, 10000 entries",
+      "group": "other words",
+      "value": 0.25,
+      "of": 12
+    },
+    {
+      "name": "found first, 10000 entries",
+      "group": "other words",
+      "value": 0.167,
+      "of": 12
+    },
+    {
+      "name": "found, 10000 entries",
+      "group": "other language",
+      "value": 0.125,
+      "of": 8
+    },
+    {
+      "name": "found first, 10000 entries",
+      "group": "other language",
+      "value": 0,
+      "of": 8
+    },
+    {
+      "name": "found, 10000 entries",
+      "group": "changed",
+      "value": 1,
+      "of": 6
+    },
+    {
+      "name": "found first, 10000 entries",
+      "group": "changed",
+      "value": 0.833,
+      "of": 6
+    },
+    {
+      "name": "new before outdated, 10000 entries",
+      "group": "changed",
+      "value": 0.833,
+      "of": 6
+    },
+    {
+      "name": "outdated also returned, 10000 entries",
+      "group": "changed",
+      "value": 1,
+      "of": 6
+    },
+    {
+      "name": "nothing returned, 10000 entries",
+      "group": "nothing to find",
+      "value": 0.5,
+      "of": 10
+    },
+    {
+      "name": "irrelevant entries returned, 10000 entries",
+      "group": "nothing to find",
+      "value": 1.7,
+      "of": 10
+    },
+    {
+      "name": "repeat recognised",
+      "group": "writing",
+      "value": 0.167,
+      "of": 6
+    },
+    {
+      "name": "change or new fact kept",
+      "group": "writing: changed",
+      "value": 1,
+      "of": 8
+    },
+    {
+      "name": "change or new fact kept",
+      "group": "writing: different",
+      "value": 1,
+      "of": 2
+    },
+    {
+      "name": "build index, ms",
+      "group": "40 entries",
+      "value": 2.762
+    },
+    {
+      "name": "search p50, ms",
+      "group": "40 entries",
+      "value": 0.2,
+      "of": 144
+    },
+    {
+      "name": "search p95, ms",
+      "group": "40 entries",
+      "value": 0.35,
+      "of": 144
+    },
+    {
+      "name": "build index, ms",
+      "group": "1000 entries",
+      "value": 33.656
+    },
+    {
+      "name": "search p50, ms",
+      "group": "1000 entries",
+      "value": 2.309,
+      "of": 144
+    },
+    {
+      "name": "search p95, ms",
+      "group": "1000 entries",
+      "value": 5.142,
+      "of": 144
+    },
+    {
+      "name": "build index, ms",
+      "group": "10000 entries",
+      "value": 330.812
+    },
+    {
+      "name": "search p50, ms",
+      "group": "10000 entries",
+      "value": 23.898,
+      "of": 144
+    },
+    {
+      "name": "search p95, ms",
+      "group": "10000 entries",
+      "value": 30.562,
+      "of": 144
+    }
+  ],
+  "cases": [
+    {
+      "query": "q01",
+      "entries": 40,
+      "hits": [
+        "m11 0.19",
+        "m08 0.19",
+        "m06 0.19",
+        "m05 0.19",
+        "m07 0.18",
+        "m10 0.17"
+      ]
+    },
+    {
+      "query": "q02",
+      "entries": 40,
+      "hits": [
+        "m08 0.41"
+      ]
+    },
+    {
+      "query": "q03",
+      "entries": 40,
+      "hits": [
+        "m07 0.62",
+        "m27 0.11"
+      ]
+    },
+    {
+      "query": "q04",
+      "entries": 40,
+      "hits": [
+        "m14 0.40"
+      ]
+    },
+    {
+      "query": "q05",
+      "entries": 40,
+      "hits": [
+        "m15 0.91"
+      ]
+    },
+    {
+      "query": "q06",
+      "entries": 40,
+      "hits": [
+        "m30 0.32"
+      ]
+    },
+    {
+      "query": "q07",
+      "entries": 40,
+      "hits": [
+        "m09 0.99",
+        "m06 0.17"
+      ]
+    },
+    {
+      "query": "q08",
+      "entries": 40,
+      "hits": [
+        "m19 0.95",
+        "m07 0.28"
+      ]
+    },
+    {
+      "query": "q09",
+      "entries": 40,
+      "hits": [
+        "m11 0.76"
+      ]
+    },
+    {
+      "query": "q10",
+      "entries": 40,
+      "hits": [
+        "m13 0.24"
+      ]
+    },
+    {
+      "query": "q11",
+      "entries": 40,
+      "hits": [
+        "m28 0.37",
+        "m20 0.13"
+      ]
+    },
+    {
+      "query": "q12",
+      "entries": 40,
+      "hits": [
+        "m35 0.32"
+      ]
+    },
+    {
+      "query": "q13",
+      "entries": 40,
+      "hits": [
+        "m26 0.14",
+        "m06 0.12"
+      ]
+    },
+    {
+      "query": "q14",
+      "entries": 40,
+      "hits": [
+        "m08 0.21"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q15",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q16",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q17",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q18",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q19",
+      "entries": 40,
+      "hits": [
+        "m17 0.14",
+        "m12 0.12"
+      ]
+    },
+    {
+      "query": "q20",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q21",
+      "entries": 40,
+      "hits": [
+        "m39 0.29"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q22",
+      "entries": 40,
+      "hits": [
+        "m40 0.23",
+        "m23 0.14",
+        "m24 0.11"
+      ]
+    },
+    {
+      "query": "q23",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q24",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q25",
+      "entries": 40,
+      "hits": [
+        "m11 0.14",
+        "m08 0.14",
+        "m06 0.13",
+        "m05 0.13",
+        "m07 0.13",
+        "m10 0.12"
+      ]
+    },
+    {
+      "query": "q26",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q27",
+      "entries": 40,
+      "hits": [
+        "m35 0.13"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q28",
+      "entries": 40,
+      "hits": [
+        "m09 0.17",
+        "m20 0.17"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q29",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q30",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q31",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q32",
+      "entries": 40,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q33",
+      "entries": 40,
+      "hits": [
+        "m21 0.81",
+        "m22 0.62"
+      ]
+    },
+    {
+      "query": "q34",
+      "entries": 40,
+      "hits": [
+        "m24 0.59",
+        "m23 0.59"
+      ]
+    },
+    {
+      "query": "q35",
+      "entries": 40,
+      "hits": [
+        "m26 0.99",
+        "m25 0.84",
+        "m20 0.31"
+      ]
+    },
+    {
+      "query": "q36",
+      "entries": 40,
+      "hits": [
+        "m22 0.41",
+        "m21 0.34"
+      ]
+    },
+    {
+      "query": "q37",
+      "entries": 40,
+      "hits": [
+        "m24 0.68",
+        "m23 0.68"
+      ]
+    },
+    {
+      "query": "q38",
+      "entries": 40,
+      "hits": [
+        "m26 0.58",
+        "m25 0.50"
+      ]
+    },
+    {
+      "query": "q39",
+      "entries": 40,
+      "hits": []
+    },
+    {
+      "query": "q40",
+      "entries": 40,
+      "hits": [
+        "m09 0.21"
+      ]
+    },
+    {
+      "query": "q41",
+      "entries": 40,
+      "hits": []
+    },
+    {
+      "query": "q42",
+      "entries": 40,
+      "hits": [
+        "m05 0.12",
+        "m07 0.12",
+        "m13 0.10"
+      ]
+    },
+    {
+      "query": "q43",
+      "entries": 40,
+      "hits": []
+    },
+    {
+      "query": "q44",
+      "entries": 40,
+      "hits": [
+        "m06 0.12"
+      ]
+    },
+    {
+      "query": "q45",
+      "entries": 40,
+      "hits": []
+    },
+    {
+      "query": "q46",
+      "entries": 40,
+      "hits": [
+        "m05 0.16"
+      ]
+    },
+    {
+      "query": "q47",
+      "entries": 40,
+      "hits": []
+    },
+    {
+      "query": "q48",
+      "entries": 40,
+      "hits": []
+    },
+    {
+      "query": "q01",
+      "entries": 1000,
+      "hits": [
+        "m11 0.26",
+        "m08 0.25",
+        "m06 0.25",
+        "m05 0.25",
+        "m07 0.24",
+        "m10 0.23"
+      ]
+    },
+    {
+      "query": "q02",
+      "entries": 1000,
+      "hits": [
+        "m08 0.50",
+        "m11 0.14",
+        "m06 0.14",
+        "m05 0.14",
+        "m07 0.13",
+        "m10 0.13"
+      ]
+    },
+    {
+      "query": "q03",
+      "entries": 1000,
+      "hits": [
+        "m07 0.64",
+        "m27 0.12"
+      ]
+    },
+    {
+      "query": "q04",
+      "entries": 1000,
+      "hits": [
+        "m14 0.36",
+        "x00250 0.12",
+        "x00355 0.12",
+        "x00174 0.12",
+        "x00459 0.12",
+        "x00699 0.12"
+      ]
+    },
+    {
+      "query": "q05",
+      "entries": 1000,
+      "hits": [
+        "m15 0.91"
+      ]
+    },
+    {
+      "query": "q06",
+      "entries": 1000,
+      "hits": [
+        "m30 0.34"
+      ]
+    },
+    {
+      "query": "q07",
+      "entries": 1000,
+      "hits": [
+        "m09 0.99",
+        "x00715 0.11",
+        "x00650 0.10",
+        "x00558 0.10",
+        "x00746 0.10",
+        "m06 0.10",
+        "x00824 0.10",
+        "x00404 0.10"
+      ]
+    },
+    {
+      "query": "q08",
+      "entries": 1000,
+      "hits": [
+        "m19 0.95",
+        "m07 0.37",
+        "x00944 0.17",
+        "x00695 0.17",
+        "x00644 0.17",
+        "x00650 0.16",
+        "x00496 0.16",
+        "x00167 0.16"
+      ]
+    },
+    {
+      "query": "q09",
+      "entries": 1000,
+      "hits": [
+        "m11 0.78"
+      ]
+    },
+    {
+      "query": "q10",
+      "entries": 1000,
+      "hits": [
+        "m13 0.25"
+      ]
+    },
+    {
+      "query": "q11",
+      "entries": 1000,
+      "hits": [
+        "m28 0.39",
+        "m20 0.13"
+      ]
+    },
+    {
+      "query": "q12",
+      "entries": 1000,
+      "hits": [
+        "m35 0.34"
+      ]
+    },
+    {
+      "query": "q13",
+      "entries": 1000,
+      "hits": [
+        "m26 0.15",
+        "m06 0.14"
+      ]
+    },
+    {
+      "query": "q14",
+      "entries": 1000,
+      "hits": [
+        "m08 0.23"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q15",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q16",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q17",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q18",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q19",
+      "entries": 1000,
+      "hits": [
+        "m17 0.16"
+      ]
+    },
+    {
+      "query": "q20",
+      "entries": 1000,
+      "hits": [
+        "m39 0.10"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q21",
+      "entries": 1000,
+      "hits": [
+        "m39 0.31"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q22",
+      "entries": 1000,
+      "hits": [
+        "m40 0.24",
+        "m23 0.14",
+        "m24 0.13"
+      ]
+    },
+    {
+      "query": "q23",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q24",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q25",
+      "entries": 1000,
+      "hits": [
+        "m11 0.19",
+        "m08 0.19",
+        "m06 0.18",
+        "m05 0.18",
+        "m07 0.18",
+        "m10 0.17"
+      ]
+    },
+    {
+      "query": "q26",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q27",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q28",
+      "entries": 1000,
+      "hits": [
+        "m09 0.25"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q29",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q30",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q31",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q32",
+      "entries": 1000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q33",
+      "entries": 1000,
+      "hits": [
+        "m21 0.81",
+        "m22 0.64"
+      ]
+    },
+    {
+      "query": "q34",
+      "entries": 1000,
+      "hits": [
+        "m24 0.63",
+        "m23 0.63"
+      ]
+    },
+    {
+      "query": "q35",
+      "entries": 1000,
+      "hits": [
+        "m26 0.99",
+        "m25 0.84",
+        "x00051 0.17",
+        "x00626 0.17",
+        "x00102 0.17",
+        "m20 0.17"
+      ]
+    },
+    {
+      "query": "q36",
+      "entries": 1000,
+      "hits": [
+        "m22 0.45",
+        "m21 0.37"
+      ]
+    },
+    {
+      "query": "q37",
+      "entries": 1000,
+      "hits": [
+        "m24 0.72",
+        "m23 0.72"
+      ]
+    },
+    {
+      "query": "q38",
+      "entries": 1000,
+      "hits": [
+        "m26 0.62",
+        "m25 0.53"
+      ]
+    },
+    {
+      "query": "q39",
+      "entries": 1000,
+      "hits": [
+        "x00477 0.10",
+        "x00442 0.10",
+        "x00805 0.10",
+        "x00917 0.10",
+        "x00102 0.10",
+        "x00525 0.10"
+      ]
+    },
+    {
+      "query": "q40",
+      "entries": 1000,
+      "hits": [
+        "m09 0.23"
+      ]
+    },
+    {
+      "query": "q41",
+      "entries": 1000,
+      "hits": []
+    },
+    {
+      "query": "q42",
+      "entries": 1000,
+      "hits": [
+        "m05 0.13",
+        "m07 0.12",
+        "m13 0.11"
+      ]
+    },
+    {
+      "query": "q43",
+      "entries": 1000,
+      "hits": []
+    },
+    {
+      "query": "q44",
+      "entries": 1000,
+      "hits": [
+        "m06 0.14"
+      ]
+    },
+    {
+      "query": "q45",
+      "entries": 1000,
+      "hits": []
+    },
+    {
+      "query": "q46",
+      "entries": 1000,
+      "hits": [
+        "m05 0.18"
+      ]
+    },
+    {
+      "query": "q47",
+      "entries": 1000,
+      "hits": []
+    },
+    {
+      "query": "q48",
+      "entries": 1000,
+      "hits": []
+    },
+    {
+      "query": "q01",
+      "entries": 10000,
+      "hits": [
+        "m11 0.28",
+        "m08 0.27",
+        "m06 0.27",
+        "m05 0.27",
+        "m07 0.26",
+        "m10 0.25"
+      ]
+    },
+    {
+      "query": "q02",
+      "entries": 10000,
+      "hits": [
+        "m08 0.51",
+        "m11 0.15",
+        "m06 0.15",
+        "m05 0.15",
+        "m07 0.14",
+        "m10 0.14"
+      ]
+    },
+    {
+      "query": "q03",
+      "entries": 10000,
+      "hits": [
+        "m07 0.64",
+        "m27 0.12"
+      ]
+    },
+    {
+      "query": "q04",
+      "entries": 10000,
+      "hits": [
+        "m14 0.38",
+        "x02718 0.15",
+        "x01821 0.15",
+        "x05179 0.15",
+        "x07347 0.14",
+        "x02202 0.14"
+      ]
+    },
+    {
+      "query": "q05",
+      "entries": 10000,
+      "hits": [
+        "m15 0.91"
+      ]
+    },
+    {
+      "query": "q06",
+      "entries": 10000,
+      "hits": [
+        "m30 0.35"
+      ]
+    },
+    {
+      "query": "q07",
+      "entries": 10000,
+      "hits": [
+        "m09 0.99",
+        "x07760 0.11",
+        "x07794 0.11",
+        "x01288 0.10",
+        "x09121 0.10",
+        "x03807 0.10",
+        "x04686 0.10",
+        "x09858 0.10"
+      ]
+    },
+    {
+      "query": "q08",
+      "entries": 10000,
+      "hits": [
+        "m19 0.95",
+        "m07 0.37",
+        "x00944 0.19",
+        "x09457 0.19",
+        "x02603 0.19",
+        "x04507 0.19",
+        "x06677 0.19",
+        "x01681 0.19"
+      ]
+    },
+    {
+      "query": "q09",
+      "entries": 10000,
+      "hits": [
+        "m11 0.78"
+      ]
+    },
+    {
+      "query": "q10",
+      "entries": 10000,
+      "hits": [
+        "m13 0.26"
+      ]
+    },
+    {
+      "query": "q11",
+      "entries": 10000,
+      "hits": [
+        "m28 0.40",
+        "m20 0.14"
+      ]
+    },
+    {
+      "query": "q12",
+      "entries": 10000,
+      "hits": [
+        "m35 0.34"
+      ]
+    },
+    {
+      "query": "q13",
+      "entries": 10000,
+      "hits": [
+        "m26 0.15",
+        "m06 0.14"
+      ]
+    },
+    {
+      "query": "q14",
+      "entries": 10000,
+      "hits": [
+        "m08 0.23"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q15",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q16",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q17",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q18",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q19",
+      "entries": 10000,
+      "hits": [
+        "m17 0.17",
+        "x00944 0.11",
+        "x08416 0.11",
+        "x04139 0.11",
+        "x09510 0.11",
+        "x04082 0.10"
+      ]
+    },
+    {
+      "query": "q20",
+      "entries": 10000,
+      "hits": [
+        "m39 0.10"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q21",
+      "entries": 10000,
+      "hits": [
+        "m39 0.31"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q22",
+      "entries": 10000,
+      "hits": [
+        "m40 0.24",
+        "m23 0.14",
+        "m24 0.13"
+      ]
+    },
+    {
+      "query": "q23",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q24",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q25",
+      "entries": 10000,
+      "hits": [
+        "m11 0.20",
+        "m08 0.20",
+        "m06 0.20",
+        "m05 0.20",
+        "m07 0.19",
+        "m10 0.18"
+      ]
+    },
+    {
+      "query": "q26",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q27",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q28",
+      "entries": 10000,
+      "hits": [
+        "m09 0.21"
+      ],
+      "miss": true
+    },
+    {
+      "query": "q29",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q30",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q31",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q32",
+      "entries": 10000,
+      "hits": [],
+      "miss": true
+    },
+    {
+      "query": "q33",
+      "entries": 10000,
+      "hits": [
+        "m21 0.81",
+        "m22 0.64"
+      ]
+    },
+    {
+      "query": "q34",
+      "entries": 10000,
+      "hits": [
+        "m24 0.64",
+        "m23 0.64"
+      ]
+    },
+    {
+      "query": "q35",
+      "entries": 10000,
+      "hits": [
+        "m26 0.99",
+        "m25 0.84",
+        "x09350 0.19",
+        "x06720 0.19",
+        "x08300 0.19",
+        "x00850 0.19"
+      ]
+    },
+    {
+      "query": "q36",
+      "entries": 10000,
+      "hits": [
+        "m22 0.46",
+        "m21 0.38"
+      ]
+    },
+    {
+      "query": "q37",
+      "entries": 10000,
+      "hits": [
+        "m24 0.73",
+        "m23 0.73"
+      ]
+    },
+    {
+      "query": "q38",
+      "entries": 10000,
+      "hits": [
+        "m26 0.63",
+        "m25 0.54"
+      ]
+    },
+    {
+      "query": "q39",
+      "entries": 10000,
+      "hits": [
+        "x08085 0.12",
+        "x01965 0.12",
+        "x04080 0.12",
+        "x08300 0.12",
+        "x08460 0.12",
+        "x00525 0.12"
+      ]
+    },
+    {
+      "query": "q40",
+      "entries": 10000,
+      "hits": [
+        "m09 0.23"
+      ]
+    },
+    {
+      "query": "q41",
+      "entries": 10000,
+      "hits": []
+    },
+    {
+      "query": "q42",
+      "entries": 10000,
+      "hits": [
+        "m05 0.13",
+        "m07 0.13",
+        "m13 0.11"
+      ]
+    },
+    {
+      "query": "q43",
+      "entries": 10000,
+      "hits": []
+    },
+    {
+      "query": "q44",
+      "entries": 10000,
+      "hits": [
+        "m06 0.14",
+        "x03260 0.11",
+        "x07295 0.10",
+        "x01048 0.10",
+        "x09173 0.10",
+        "x09427 0.10"
+      ]
+    },
+    {
+      "query": "q45",
+      "entries": 10000,
+      "hits": []
+    },
+    {
+      "query": "q46",
+      "entries": 10000,
+      "hits": [
+        "m05 0.18"
+      ]
+    },
+    {
+      "query": "q47",
+      "entries": 10000,
+      "hits": []
+    },
+    {
+      "query": "q48",
+      "entries": 10000,
+      "hits": []
+    },
+    {
+      "kept": false,
+      "type": "same",
+      "write": "The release notes are written in French."
+    },
+    {
+      "kept": true,
+      "type": "same",
+      "write": "Lumen release notes are written in French"
+    },
+    {
+      "kept": true,
+      "type": "same",
+      "write": "比较方案时，用户喜欢用表格"
+    },
+    {
+      "kept": true,
+      "type": "same",
+      "write": "The user wants concise replies and no closing summary"
+    },
+    {
+      "kept": true,
+      "type": "same",
+      "write": "staging 服务器的名字是 heron"
+    },
+    {
+      "kept": true,
+      "type": "same",
+      "write": "Run the tests before each commit; they have to pass"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "The deploy key for the staging server is rotated by the operations team on the first Friday of every month"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "The weekly report for the harbor project is sent to Prof. Tanaka and the whole team by mail every Friday before 18:00"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "Backups are kept for 90 days"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "The user does not want comments in code"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "提交代码之前不要运行完整的测试"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "生产数据库的备份保留六十天，由运维团队负责检查备份是否可以恢复"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "The API listens on port 9090"
+    },
+    {
+      "kept": true,
+      "type": "changed",
+      "write": "Use spaces, not tabs, in this project"
+    },
+    {
+      "kept": true,
+      "type": "different",
+      "write": "The production server is called osprey"
+    },
+    {
+      "kept": true,
+      "type": "different",
+      "write": "Node 项目用 pnpm 管理依赖"
+    }
+  ]
+}

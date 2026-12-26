@@ -188,3 +188,13 @@ func TestConcurrentWriters(t *testing.T) {
 		t.Fatalf("got %d entries, %v", len(all), err)
 	}
 }
+
+func TestAddKeepsSmallChanges(t *testing.T) {
+	m, _ := open(t)
+	add(t, m, Global, "fact", "The weekly report is sent to Prof. Tanaka and the whole team by mail every Friday before 17:00")
+	add(t, m, Global, "fact", "The weekly report is sent to Prof. Tanaka and the whole team by mail every Friday before 18:00")
+	add(t, m, Global, "preference", "Use tabs, not spaces")
+	add(t, m, Global, "preference", "Use spaces, not tabs")
+	add(t, m, Global, "preference", "提交之前要运行完整的测试")
+	add(t, m, Global, "preference", "提交之前不要运行完整的测试")
+}

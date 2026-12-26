@@ -70,16 +70,9 @@ func tokenSet(text string) map[string]bool {
 	return set
 }
 
-// similarity is the Jaccard index of two token sets.
-func similarity(a, b map[string]bool) float64 {
-	shared := 0
-	for t := range a {
-		if b[t] {
-			shared++
-		}
-	}
-	if union := len(a) + len(b) - shared; union > 0 {
-		return float64(shared) / float64(union)
-	}
-	return 0
+// normalize reduces text to its words, without case, punctuation and spacing.
+func normalize(text string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && !unicode.IsSymbol(r)
+	}), " ")
 }

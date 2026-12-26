@@ -32,7 +32,7 @@ const contextHeader = `Background supplied by Amai Agent, not written by the use
 
 const preambleText = `
 # Long-term memory
-Your long-term memory is kept by Amai Agent and shared by every backend this conversation may run on. Use the amai-agent MCP tools: memory_search to look something up, memory_write to keep a durable fact, preference, decision or lesson, memory_update and memory_delete to correct it. Do not write memory files of your own. Do not store secrets, guesses, or details that only matter to the current task.
+Your long-term memory is kept by Amai Agent and shared by every backend this conversation may run on. Use the amai-agent MCP tools: memory_search to look something up, memory_write to keep a durable fact, preference, decision or lesson, memory_update and memory_delete to correct it. Entries that share words with a message are added to it automatically; an entry in other words or another language is not. So before you say that you do not know something about the user, their projects, or what was decided earlier, use memory_search; if that finds nothing, try once or twice more with synonyms or in another language the user writes in. Do not write memory files of your own. Do not store secrets, guesses, or details that only matter to the current task.
 `
 
 const amaiText = `
