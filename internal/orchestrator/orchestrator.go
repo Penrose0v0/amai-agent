@@ -152,8 +152,10 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		return none, err
 	}
 	defer lock.Unlock()
+	// What was asked and what came of it are recorded even if the caller has gone away.
+	record := context.WithoutCancel(ctx)
 
-	s, err := a.Store.Session(ctx, sessionID)
+	s, err := a.Store.Session(record, sessionID)
 	if err != nil {
 		return none, err
 	}
@@ -161,23 +163,23 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if err != nil {
 		return none, err
 	}
-	history, err := a.Store.Messages(ctx, s.ID, 0)
+	history, err := a.Store.Messages(record, s.ID, 0)
 	if err != nil {
 		return none, err
 	}
 	for i, m := range history {
 		if m.Status == store.Pending { // we hold the lock, so its turn died
 			history[i].Status = store.Interrupted
-			if err := a.Store.SetStatus(ctx, s.ID, m.Seq, store.Interrupted); err != nil {
+			if err := a.Store.SetStatus(record, s.ID, m.Seq, store.Interrupted); err != nil {
 				return none, err
 			}
 		}
 	}
 	if o.Retry {
-		if err := a.Store.Rewind(ctx, s.ID); err != nil {
+		if err := a.Store.Rewind(record, s.ID); err != nil {
 			return none, err
 		}
-		if history, err = a.Store.Messages(ctx, s.ID, 0); err != nil {
+		if history, err = a.Store.Messages(record, s.ID, 0); err != nil {
 			return none, err
 		}
 	}
@@ -185,17 +187,17 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if o.Permissions != "" {
 		permissions = o.Permissions
 	}
-	native, err := a.Store.Native(ctx, s.ID, s.Backend)
+	native, err := a.Store.Native(record, s.ID, s.Backend)
 	if err != nil {
 		return none, err
 	}
 	if s.Title == "" {
 		s.Title = title(prompt)
-		if err := a.Store.UpdateSession(ctx, s); err != nil {
+		if err := a.Store.UpdateSession(record, s); err != nil {
 			return none, err
 		}
 	}
-	seq, err := a.Store.Append(ctx, s.ID, store.Message{Role: "user", Backend: s.Backend, Text: prompt, Status: store.Pending})
+	seq, err := a.Store.Append(record, s.ID, store.Message{Role: "user", Backend: s.Backend, Text: prompt, Status: store.Pending})
 	if err != nil {
 		return none, err
 	}
@@ -212,7 +214,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	for attempt := 0; ; attempt++ {
 		text, injected, cerr := a.message(ctx, s, scope, native, history, prompt, o.Context)
 		if cerr != nil {
-			return none, errors.Join(cerr, a.Store.SetStatus(context.WithoutCancel(ctx), s.ID, seq, store.Failed))
+			return none, errors.Join(cerr, a.Store.SetStatus(record, s.ID, seq, store.Failed))
 		}
 		result, err = a.Layer.Prompt(ctx, execution.Session{
 			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
@@ -227,26 +229,24 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		break
 	}
 
-	// Record the outcome even if the caller has gone away.
-	ctx = context.WithoutCancel(ctx)
 	if err != nil && result.SessionID == "" { // the backend never received the prompt
-		return none, errors.Join(err, a.Store.SetStatus(ctx, s.ID, seq, store.Failed))
+		return none, errors.Join(err, a.Store.SetStatus(record, s.ID, seq, store.Failed))
 	}
 	status := store.Complete
 	if err != nil || result.StopReason == "cancelled" {
 		status = store.Interrupted
 	}
 	reply := store.Message{Role: "assistant", Backend: s.Backend, Text: result.Text, Status: status, Sources: sources}
-	serr := a.Store.SetStatus(ctx, s.ID, seq, status)
+	serr := a.Store.SetStatus(record, s.ID, seq, status)
 	if reply.Seq, native.LastSeq = seq, seq; reply.Text != "" && serr == nil {
-		reply.Seq, serr = a.Store.Append(ctx, s.ID, reply)
+		reply.Seq, serr = a.Store.Append(record, s.ID, reply)
 		native.LastSeq = reply.Seq
 	}
 	native.SessionID = result.SessionID
 	if result.Compacted {
 		native.Injected = map[string]string{} // compaction may have dropped the memories: give them again
 	}
-	return reply, errors.Join(err, serr, a.Store.SaveNative(ctx, s.ID, s.Backend, native))
+	return reply, errors.Join(err, serr, a.Store.SaveNative(record, s.ID, s.Backend, native))
 }
 
 func title(prompt string) string {

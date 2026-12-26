@@ -214,7 +214,13 @@ func TestFailuresAreRecordedTruthfully(t *testing.T) {
 	if _, err := a.Turn(t.Context(), s.ID, "stopped halfway", TurnOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if got := status(); !slices.Equal(got, []string{"user:failed", "user:interrupted", "assistant:interrupted"}) {
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.reply = func(int, string) (execution.Result, error) { return execution.Result{}, context.Canceled }
+	if _, err := a.Turn(gone, s.ID, "stopped at once", TurnOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if got := status(); !slices.Equal(got, []string{"user:failed", "user:interrupted", "assistant:interrupted", "user:failed"}) {
 		t.Fatalf("got %v", got)
 	}
 	f.reply = nil
