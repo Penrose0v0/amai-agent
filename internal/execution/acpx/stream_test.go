@@ -118,15 +118,9 @@ func TestResultsOfMCPTools(t *testing.T) {
 }
 
 func TestPromptInput(t *testing.T) {
-	if got := promptInput(execution.Turn{Text: "hi"}); got != "hi" {
-		t.Errorf("plain text: %s", got)
-	}
-	if got := promptInput(execution.Turn{Text: "[1, 2]"}); got != `[{"text":"[1, 2]","type":"text"}]` {
-		t.Errorf("text that looks like content blocks: %s", got)
-	}
-	got := promptInput(execution.Turn{Text: "look", Images: []execution.Image{{MIME: "image/png", Data: []byte("abc")}}})
-	if want := `[{"text":"look","type":"text"},{"_meta":{"ai.openclaw/optional":true},"data":"YWJj","mimeType":"image/png","type":"image"}]`; got != want {
-		t.Errorf("image: %s", got)
+	got := promptInput(execution.Turn{Text: "look", Images: []execution.Image{{MIME: "image/png", Data: []byte("abc")}}}, "T")
+	if want := `[{"_meta":{"amai-agent/turn":"T"},"text":"look","type":"text"},{"_meta":{"ai.openclaw/optional":true},"data":"YWJj","mimeType":"image/png","type":"image"}]`; got != want {
+		t.Errorf("got %s", got)
 	}
 }
 

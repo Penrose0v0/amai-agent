@@ -361,19 +361,27 @@ func (m *machine) appendConfig(text string) {
 // it works on unseen and blocks the session.
 func TestKilledDuringATurn(t *testing.T) {
 	t.Parallel()
-	m := newMachine(t)
-	m.run("run", "remember zebra")
-	cmd := m.command(t.Context(), "run", "-c", "SLEEP")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(2 * time.Second)
-	cmd.Process.Kill()
-	cmd.Wait()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	out, err := m.command(ctx, "run", "-c", "SEEN remember zebra").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "yes" {
-		t.Errorf("the session is blocked: %s %v", out, err)
+	// From before the backend has seen the prompt until it works on it.
+	for _, after := range []time.Duration{300, 600, 900, 2000} {
+		after *= time.Millisecond
+		t.Run(after.String(), func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t)
+			m.run("run", "hello")
+			time.Sleep(1500 * time.Millisecond) // the backend is no longer warm
+			cmd := m.command(t.Context(), "run", "-c", "SLEEP zebra")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(after)
+			cmd.Process.Kill()
+			cmd.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			out, err := m.command(ctx, "run", "-c", "SEEN zebra").Output()
+			if err != nil || strings.TrimSpace(string(out)) != "yes" {
+				t.Errorf("the session is blocked, or the question was lost: %s %v", out, err)
+			}
+		})
 	}
 }

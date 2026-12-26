@@ -58,8 +58,8 @@ case "$*" in
 *"sessions ensure"*) echo '{"action":"session_ensured","created":false}' ;;
 *) read -r text
    case "$text:$(wc -l <"$HOME/calls" | tr -d ' ')" in
-   patient:4) echo '{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}'; echo '{"id":1,"result":{"stopReason":"end_turn"}}' ;;
-   patient:*) echo '{"id":null,"error":{"code":-32603,"message":"Queue owner is shutting down","data":{"detailCode":"QUEUE_OWNER_CLOSED"}}}'; exit 1 ;;
+   *patient*:4) echo '{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}'; echo '{"id":1,"result":{"stopReason":"end_turn"}}' ;;
+   *patient*:*) echo '{"id":null,"error":{"code":-32603,"message":"Queue owner is shutting down","data":{"detailCode":"QUEUE_OWNER_CLOSED"}}}'; exit 1 ;;
    *) echo '{"id":null,"error":{"code":-32603,"message":"outcome unknown","data":{"detailCode":"QUEUE_SUBMISSION_OUTCOME_UNKNOWN"}}}'; exit 1 ;;
    esac ;;
 esac
@@ -81,11 +81,11 @@ esac
 		}
 		return len(data)
 	}
-	result, err := l.Prompt(t.Context(), s, execution.Turn{Text: "patient\n", Emit: func(execution.Event) {}})
+	result, err := l.Prompt(t.Context(), s, execution.Turn{Text: "patient", Emit: func(execution.Event) {}})
 	if err != nil || result.StopReason != "end_turn" || calls() != 4 {
 		t.Fatalf("%+v, %v after %d calls", result, err, calls())
 	}
-	if _, err := l.Prompt(t.Context(), s, execution.Turn{Text: "unlucky\n", Emit: func(execution.Event) {}}); err == nil || calls() != 6 {
+	if _, err := l.Prompt(t.Context(), s, execution.Turn{Text: "unlucky", Emit: func(execution.Event) {}}); err == nil || calls() != 6 {
 		t.Fatalf("%v after %d calls", err, calls())
 	}
 }

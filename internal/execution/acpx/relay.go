@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // RelayCommand is the hidden command that runs Relay.
@@ -20,6 +22,10 @@ const RelayCommand = "acp-relay"
 // gateVar tells the relay where to find the gate of its session. ACPX passes
 // its environment on to the agent.
 const gateVar = "AMAI_AGENT_GATE"
+
+// turnKey marks a prompt with the turn it belongs to. The gate's address is that
+// of the session, so it does not tell whose prompt this is.
+const turnKey = "amai-agent/turn"
 
 // rpcLine is what the relay needs to know about a JSON-RPC message.
 type rpcLine struct {
@@ -38,14 +44,25 @@ type relay struct {
 	gate   string // socket path
 	claude bool
 
-	agentMu sync.Mutex
-	agent   io.Writer
-	acpx    io.Writer
+	agent, acpx *peer
 
 	mu    sync.Mutex
 	open  map[string]context.CancelFunc // permission requests being decided, by id
 	turns map[string]net.Conn           // to the gate, for prompts being answered, by id
 	wg    sync.WaitGroup
+}
+
+// peer is one side of the relay. Its messages come from several goroutines.
+type peer struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (p *peer) send(line []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := p.w.Write(line)
+	return err
 }
 
 // Relay runs an agent and relays its messages until either side is finished.
@@ -68,7 +85,7 @@ func Relay(args []string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	r := &relay{gate: os.Getenv(gateVar), claude: backend == "claude", agent: stdin, acpx: os.Stdout, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
+	r := &relay{gate: os.Getenv(gateVar), claude: backend == "claude", agent: &peer{w: stdin}, acpx: &peer{w: os.Stdout}, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go func() {
 		r.fromACPX(os.Stdin)
 		stdin.Close() // ends the agent; so does our own death, whatever the cause
@@ -90,13 +107,6 @@ func eachLine(in io.Reader, fn func([]byte) error) {
 	}
 }
 
-func (r *relay) toAgent(line []byte) error {
-	r.agentMu.Lock()
-	defer r.agentMu.Unlock()
-	_, err := r.agent.Write(line)
-	return err
-}
-
 func (r *relay) fromACPX(in io.Reader) {
 	eachLine(in, func(line []byte) error {
 		var m rpcLine
@@ -105,14 +115,14 @@ func (r *relay) fromACPX(in io.Reader) {
 			case "session/cancel":
 				r.withdraw("") // the client has to answer open requests itself
 			case "session/prompt":
-				r.attend(m)
+				return r.prompt(m, line)
 			case "session/new", "session/load", "session/resume", "session/fork":
 				if r.claude {
 					line = managed(line)
 				}
 			}
 		}
-		return r.toAgent(line)
+		return r.agent.send(line)
 	})
 }
 
@@ -137,8 +147,7 @@ func (r *relay) fromAgent(in io.Reader) {
 				}
 			}
 		}
-		_, err := r.acpx.Write(line)
-		return err
+		return r.acpx.send(line)
 	})
 }
 
@@ -156,34 +165,66 @@ func (r *relay) withdraw(id string) bool {
 	return found
 }
 
-// attend cancels a prompt if the program that sent it dies. Otherwise the agent
-// would work on with nobody to see it, and the session would be blocked until
-// it is done.
-func (r *relay) attend(m rpcLine) {
-	conn, err := net.Dial("unix", r.gate)
+// prompt passes a prompt on if the program that sent it is still there, and
+// cancels it if that program dies later. Otherwise the agent would work with
+// nobody to see it, and the session would be blocked until it is done.
+func (r *relay) prompt(m rpcLine, line []byte) error {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Prompt    []struct {
+			Meta map[string]any `json:"_meta"`
+		} `json:"prompt"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	if len(p.Prompt) == 0 || p.Prompt[0].Meta[turnKey] == nil {
+		return r.agent.send(line) // sent without a gate
+	}
+	conn, err := r.attend(p.Prompt[0].Meta[turnKey])
 	if err != nil {
-		return // sent without a gate, or the sender is gone already and every request will be refused
+		return r.acpx.send(fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}`+"\n", m.ID))
 	}
 	id := string(m.ID)
 	r.mu.Lock()
 	r.turns[id] = conn
 	r.mu.Unlock()
+	if err := r.agent.send(line); err != nil {
+		return err
+	}
 	go func() {
-		_, _ = io.WriteString(conn, `{"watch":true}`+"\n")
 		_, _ = io.Copy(io.Discard, conn)
 		if !r.finish(id) {
 			return
 		}
-		var p struct {
-			SessionID string `json:"sessionId"`
-		}
-		_ = json.Unmarshal(m.Params, &p)
-		note, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": p})
+		note, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": p.SessionID}})
 		if err == nil {
 			r.withdraw("")
-			_ = r.toAgent(append(note, '\n'))
+			_ = r.agent.send(append(note, '\n'))
 		}
 	}()
+	return nil
+}
+
+// attend connects to the program that runs a turn. The connection ends when
+// that program does, or the turn. Whoever answers may be running a later turn
+// already: a prompt can still be on its way when its sender dies.
+func (r *relay) attend(turn any) (net.Conn, error) {
+	conn, err := net.Dial("unix", r.gate)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	var here bool
+	if err = json.NewEncoder(conn).Encode(map[string]any{"turn": turn}); err == nil {
+		err = json.NewDecoder(conn).Decode(&here)
+	}
+	if err == nil && !here {
+		err = errors.New("another turn runs there")
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, conn.SetDeadline(time.Time{})
 }
 
 // finish forgets a prompt that was answered, and reports if it was still open.
@@ -217,7 +258,7 @@ func (r *relay) decide(m rpcLine) {
 		if err != nil {
 			return
 		}
-		_ = r.toAgent(append(answer, '\n')) // if the agent is gone, so is its question
+		_ = r.agent.send(append(answer, '\n')) // if the agent is gone, so is its question
 	})
 }
 

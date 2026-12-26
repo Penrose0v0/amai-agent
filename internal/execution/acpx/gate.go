@@ -2,6 +2,7 @@ package acpx
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 // gate decides the permission requests of one turn. It lives in the process
 // that runs the turn, where the session's permissions and the user are.
 type gate struct {
+	turn      string // marks this turn's prompt, see turnKey
 	mode      string
 	kinds     []string // actions allowed on top of the mode
 	tools     []string // full names of tools that need no approval
@@ -38,7 +40,7 @@ type gate struct {
 
 // permissionRequest is the part of ACP's session/request_permission we use.
 type permissionRequest struct {
-	Watch    bool `json:"watch"` // not a request: the relay wants to notice when this process ends
+	Turn     string `json:"turn"` // not a request: the relay asks if this turn runs here, and wants to notice its end
 	ToolCall struct {
 		Name      string         `json:"name"`
 		Title     string         `json:"title"`
@@ -57,7 +59,7 @@ func (l *Layer) newGate(s execution.Session, approve func(context.Context, execu
 	if err != nil {
 		return nil, err
 	}
-	g := &gate{mode: mode, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir()},
+	g := &gate{turn: rand.Text(), mode: mode, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir()},
 		mu: mu, approve: approve, emit: emit}
 	for _, srv := range l.Servers(s) {
 		for _, tool := range srv.Tools {
@@ -131,8 +133,11 @@ func (g *gate) serve(ctx context.Context, conn net.Conn) {
 		_, _ = io.Copy(io.Discard, conn)
 		cancel()
 	}()
-	if req.Watch {
-		<-ctx.Done()
+	if req.Turn != "" {
+		mine := req.Turn == g.turn
+		if json.NewEncoder(conn).Encode(mine) == nil && mine {
+			<-ctx.Done()
+		}
 		return
 	}
 	_ = json.NewEncoder(conn).Encode(g.decide(ctx, req)) // a relay that is gone has already refused

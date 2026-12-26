@@ -160,7 +160,7 @@ func newWire(t *testing.T, gate string) *wire {
 	agentIn, asAgent := io.Pipe()
 	toACPX, acpxOut := io.Pipe()
 	toAgent, agentOut := io.Pipe()
-	r := &relay{gate: gate, agent: agentOut, acpx: acpxOut, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
+	r := &relay{gate: gate, agent: &peer{w: agentOut}, acpx: &peer{w: acpxOut}, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go r.fromACPX(acpxIn)
 	go r.fromAgent(agentIn)
 	t.Cleanup(func() {
@@ -205,6 +205,15 @@ func TestRelay(t *testing.T) {
 	w := newWire(t, "/nonexistent.sock")
 	io.WriteString(w.asAgent, askLine)
 	w.expect(w.toAgent, answer(refused))
+	prompt := func(turn string) string {
+		return `{"id":7,"method":"session/prompt","params":{"sessionId":"S","prompt":` + promptInput(execution.Turn{Text: "hi"}, turn) + `}}`
+	}
+	const unseen = `{"jsonrpc":"2.0","id":7,"result":{"stopReason":"cancelled"}}`
+	io.WriteString(w.asACPX, prompt("dead")+"\n") // its sender died while it was on its way
+	w.expect(w.toACPX, unseen)
+	exec := `{"id":8,"method":"session/prompt","params":{"sessionId":"S","prompt":[{"type":"text","text":"hi"}]}}` // asks nobody
+	go io.WriteString(w.asACPX, exec+"\n")
+	w.expect(w.toAgent, exec)
 
 	asked := make(chan bool)
 	g, _ := testGate(t, "approve-reads", func(ctx context.Context, _ execution.Permission) bool {
@@ -258,7 +267,19 @@ func TestRelay(t *testing.T) {
 	if !strings.Contains(got.String(), cancel) || !strings.Contains(got.String(), answer(withdrawn)) {
 		t.Errorf("after cancelling: %s", got.String())
 	}
-	// The turn ends while a question is open.
+	// A prompt of the turn before this one. Its sender died, too.
+	io.WriteString(w.asACPX, prompt("dead")+"\n")
+	w.expect(w.toACPX, unseen)
+	// The sender dies while the agent works.
+	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
+	w.expect(w.toAgent, prompt(g.turn))
+	stop()
+	w.expect(w.toAgent, `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"S"}}`)
+
+	// It dies while a question is open.
+	if stop, err = g.listen(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
 	io.WriteString(w.asAgent, askLine)
 	time.Sleep(50 * time.Millisecond)
 	stop()
