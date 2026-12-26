@@ -7,21 +7,36 @@
 - 所有数据在一个目录里，程序是单个二进制文件。
 - 独立运行。[Amai](docs/amai-integration.md) 是可选的个人记忆来源，不在线也不影响使用。
 
-当前状态：0.1.0 Alpha 准备中。只在 macOS（Apple 芯片）和 Claude Code 上做过完整的真实验证。哪些经过真实验证、哪些没有，见 [docs/verification.md](docs/verification.md)。
+当前状态：**v0.1.0 Alpha**。在 macOS（Apple 芯片）上用 Claude Code 做过完整的真实验证，Codex 验证过登录、独立运行和迁移。其他平台只编译过。哪些经过真实验证、哪些没有，见 [docs/verification.md](docs/verification.md)；已知限制见 [docs/release.md](docs/release.md)。
+
+它让模型在你的电脑上以你的权限执行命令。默认逐次询问，但这是确认，不是沙箱。
 
 ## 安装
 
-需要 Go 1.27 以上（仅构建时）。运行时需要的 Node.js 若没有会自动下载到数据目录，不需要管理员权限。
+**下载**（macOS，Apple 芯片）：
 
 ```sh
-make install          # 构建并安装到 ~/.local/bin
+curl -fLO https://github.com/Penrose0v0/amai-agent/releases/download/v0.1.0/amai-agent-darwin-arm64
+curl -fL https://github.com/Penrose0v0/amai-agent/releases/download/v0.1.0/SHA256SUMS | shasum -a 256 -c
+mkdir -p ~/.local/bin && install -m 755 amai-agent-darwin-arm64 ~/.local/bin/amai-agent
+```
+
+程序没有 Apple 签名和公证；用浏览器下载的会被系统拦住，先运行 `xattr -d com.apple.quarantine amai-agent-darwin-arm64`。
+
+**从源码**：需要 Go 1.27 以上，`make install` 安装到 `~/.local/bin`。
+
+然后（`~/.local/bin` 要在 `PATH` 里）：
+
+```sh
 amai-agent setup      # 安装 ACPX 和 claude、codex 适配器；Pi 用 `setup pi`
 amai-agent login claude   # 给它自己的登录；不做也行，那就用这台机器上 Claude Code 的登录
 amai-agent doctor     # 检查安装，不调用模型
 amai-agent service install   # 可选：在后台运行定时任务和接口（macOS）
 ```
 
-升级：`make install && amai-agent setup && amai-agent service install`。卸载：`amai-agent service uninstall`，删除 `~/.local/bin/amai-agent`；数据在 `~/.amai-agent`，删掉之前先备份。详见 [docs/deployment.md](docs/deployment.md)。
+运行时需要的 Node.js 若没有会自动下载到数据目录。全程不需要管理员权限。
+
+升级：换上新程序，再运行 `amai-agent setup && amai-agent service install`。卸载：`amai-agent service uninstall`，删除 `~/.local/bin/amai-agent`；数据在 `~/.amai-agent`，删掉之前先备份。详见 [docs/deployment.md](docs/deployment.md)。
 
 `setup` 只写数据目录，不改 Claude Code、Codex 的全局配置。各后端的登录与限制见 [docs/backends.md](docs/backends.md)。
 
@@ -130,4 +145,4 @@ go run ./eval retrieval   # 记忆评测，见 docs/benchmark.md
 make release      # darwin、linux 的 arm64、amd64
 ```
 
-约定见 [AGENTS.md](AGENTS.md)，设计见 [docs/architecture.md](docs/architecture.md)，计划见 [docs/roadmap.md](docs/roadmap.md)。
+许可证：[MIT](LICENSE)。约定见 [AGENTS.md](AGENTS.md)，设计见 [docs/architecture.md](docs/architecture.md)，计划见 [docs/roadmap.md](docs/roadmap.md)。

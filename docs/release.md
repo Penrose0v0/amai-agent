@@ -1,46 +1,37 @@
-# 发布清单：v0.1.0 Alpha
+# v0.1.0 Alpha
 
-没有发布，也没有打标签。全部打勾并由使用者确认后才发布。
+## 功能范围
+
+命令行聊天与执行、会话、长期记忆、逐次权限审批、定时任务、HTTP / WebSocket、后台服务（macOS）、备份与含登录的加密冷迁移、可选的 Amai 个人记忆。
 
 ## 支持范围
 
 | | 状态 |
 |---|---|
-| macOS，Apple 芯片 | 已验证 |
-| macOS，Intel | 只编译 |
-| Linux，arm64 / amd64 | 只编译；没有 `service` 命令和观察脚本 |
+| macOS，Apple 芯片 | 已验证，提供程序 |
+| macOS，Intel；Linux | 只编译过，不提供程序；Linux 没有 `service` 命令和观察脚本 |
 | Windows | 不支持 |
 | Claude Code | 已验证 |
-| Codex | 见 [verification.md](verification.md)；跨执行层切换未验证 |
+| Codex | 验证过登录、独立运行、权限拒绝和迁移 |
+| Claude Code 与 Codex 之间切换 | 只用模拟 Agent 验证过 |
 | Pi | 只验证到"未登录"的提示 |
 
-证据和未验证的部分见 [verification.md](verification.md)。
-
-## 发布前
-
-- [x] `make check test`、`make e2e`、`GOOS=linux go vet ./...`
-- [x] 权限审查：后端的设置文件不能绕过审批
-- [x] 安装、升级、卸载流程（[deployment.md](deployment.md)）
-- [x] 普通备份不含登录；含登录的备份加密
-- [ ] 使用者自己的 Amai：授权、读取、离线恢复
-- [ ] Codex 登录并独立运行
-- [ ] 从 Pro 到 Air 的真实冷迁移，含登录
-- [ ] Air：休眠唤醒、断网恢复、整机重启
-- [ ] Air 连续七天观察，`observe.sh report` 重复 0、逾期 0，内存没有持续增长
-- [ ] 选择许可证（现在没有，等于保留所有权利）
-- [ ] 决定仓库地址；`go.mod` 的模块名现在是 `amai-agent`
-
-## 发布
-
-1. `git tag v0.1.0-alpha.1`，`make release`，`dist/` 里四个程序。
-2. 生成校验值：`shasum -a 256 dist/*`。
-3. macOS 程序没有 Apple 签名和公证：从浏览器下载的会被拦住，说明里写明用 `xattr -d com.apple.quarantine`，或从源码构建。
-4. 发布说明写明上面的支持范围、已知限制和"这是确认，不是沙箱"。
+证据见 [verification.md](verification.md)。
 
 ## 已知限制
 
 - Agent 执行的命令以使用者的权限运行，没有沙箱。
-- HTTP / WebSocket 不能逐次审批，只能按类别预先放开。
-- 使用者平时的 Claude Code 技能、插件、MCP 在这里不可用。
+- Codex 可以不经询问读取工作目录以外的文件；操作被拒绝时会结束这一轮。
+- HTTP / WebSocket 不能逐次审批，除非预先放开，否则拒绝。
+- 使用者平时的 Claude Code 技能、插件、hooks、MCP 在这里不可用。
 - 换一种说法或语言时，记忆检索通常找不到（[benchmark.md](benchmark.md)）。
+- 程序没有 Apple 签名和公证。
 - FileVault 开启时，整机重启后要有人解锁并登录，服务才会启动。
+- 没有做过多日的连续运行；真实的休眠唤醒、整机重启没有测过，只有模拟。
+
+## 发布步骤
+
+1. `make check test`、`make e2e`、`GOOS=linux go vet ./...`、`govulncheck ./...`。
+2. 检查 Git 历史和程序里没有个人数据、凭据。
+3. 打标签后 `make release`，在 `dist/` 生成校验值，只上传验证过的平台。
+4. 用上传的程序在另一台机器上升级一次。

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 )
 
@@ -238,7 +237,8 @@ func (r *relay) ask(ctx context.Context, params json.RawMessage) bool {
 }
 
 // outcome picks one of the options the agent offered. It never picks a lasting
-// approval: Claude Code would write a rule into the project's settings.
+// one: Claude Code would write a rule into the project's settings, and Codex into
+// its own.
 func outcome(params json.RawMessage, allowed, withdrawn bool) map[string]string {
 	var p struct {
 		Options []struct {
@@ -247,13 +247,13 @@ func outcome(params json.RawMessage, allowed, withdrawn bool) map[string]string 
 		} `json:"options"`
 	}
 	_ = json.Unmarshal(params, &p) // no options then, so the request is cancelled
-	want := "reject"
+	want := "reject_once"
 	if allowed {
 		want = "allow_once"
 	}
 	if !withdrawn {
 		for _, o := range p.Options {
-			if strings.HasPrefix(o.Kind, want) {
+			if o.Kind == want {
 				return map[string]string{"outcome": "selected", "optionId": o.OptionID}
 			}
 		}

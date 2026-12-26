@@ -14,7 +14,7 @@ amai-agent service uninstall    # 停止并移除，数据保留
 
 它在 `~/Library/LaunchAgents` 写一个登录项（`com.amai.agent`），日志在 `~/.amai-agent/run/serve.log`。不需要管理员权限。安装时的 `PATH` 会记下来，后端执行的命令要靠它。
 
-**升级**：`make install && amai-agent setup && amai-agent service install`。数据库需要时自动迁移；之前先 `backup create`，因为旧版本打不开升级后的数据库。
+**升级**：换上新程序，然后 `amai-agent setup && amai-agent service install`。数据库需要时自动迁移；之前先 `backup create`，因为旧版本打不开升级后的数据库。
 
 **卸载**：`amai-agent service uninstall`，删除 `~/.local/bin/amai-agent` 和 `~/.amai-agent`。Claude Code 在 `~/.claude/projects` 里留下的会话记录是它自己的，按目录名删除。在 claude.ai 撤销令牌，在 Amai 里撤销授权。
 
@@ -24,7 +24,7 @@ Mac 休眠时任务不会执行，醒来后补一次（错过多次也只补一�
 
 **工作目录在桌面、文稿、下载里时**，macOS 会要求授权，在你同意之前后台任务一直停在 `running`（实测如此；终端里运行没有这个问题）。第一次运行时留意系统弹窗，或在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里加入 `amai-agent`。程序没有正式签名，重新构建后可能要再授权一次。把项目放在这些文件夹之外最省事。
 
-## 长期观察
+## 长期观察（可选）
 
 ```sh
 scripts/observe.sh start     # 每 5 分钟记录一次，随登录启动（macOS）
@@ -33,18 +33,6 @@ scripts/observe.sh stop
 ```
 
 只读取，不影响服务；不记录也不显示提示、回答、任务名和错误原文。记录内存、CPU、磁盘、没有退出的后端进程、Amai 是否可达；汇总里有服务和机器的重启次数、非正常退出、休眠时长、内存前后对比、任务和对话的成功与失败（按未登录、超时等分类）、晚执行、**重复执行**和逾期未执行。脚本里的路径会写进登录项，移动仓库后重新 `stop`、`start`。
-
-## 在另一台机器上验收
-
-自动化做不到、需要人在场的部分。先按上面装好服务，加一个每 10 分钟一次的任务，开始观察：
-
-| 步骤 | 预期 |
-|---|---|
-| `amai-agent doctor`；`amai-agent run "你好"` | 登录可用，有回答 |
-| 合上盖子 30 分钟再打开 | `job runs` 里醒来后 1 分钟内补一次，没有重复 |
-| 关掉 Wi-Fi，等一次任务开始，1 分钟内再打开 | 任务成功，只是用时更长 |
-| 重启并登录 | 不用做任何事，任务继续；`observe.sh report` 显示机器重启 1 次 |
-| 一周后 `observe.sh report` | 重复 0、逾期 0，内存前后四分之一相近 |
 
 ## 搬到另一台机器
 
