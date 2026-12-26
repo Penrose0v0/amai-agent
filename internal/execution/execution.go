@@ -45,6 +45,7 @@ type Image struct {
 type Permission struct {
 	Title  string // one line, as the backend names it
 	Detail string // everything known about the action, for the user to judge
+	Kind   string // as in Tool
 	// Grant says what approving this kind of action for the rest of the session
 	// would cover. Two actions with the same grant are interchangeable. It is
 	// empty if the action can only be approved one at a time.
@@ -96,6 +97,30 @@ type Layer interface {
 	Prompt(ctx context.Context, s Session, t Turn) (Result, error)
 	// Exec runs one prompt in a throwaway session with no tools approved.
 	Exec(ctx context.Context, s Session, text string) (Result, error)
+}
+
+// Backend describes an agent backend on this machine.
+type Backend struct {
+	Name      string `json:"name"`
+	Installed bool   `json:"installed"`
+	Login     string `json:"login"`
+	Model     string `json:"model,omitempty"` // configured; empty: the backend's default
+}
+
+// What is known about a backend's login.
+const (
+	LoginOwn     = "own"     // made for this data root
+	LoginShared  = "shared"  // none of its own: it uses the user's login on this machine, if there is one
+	LoginNone    = "none"    // it needs one
+	LoginUnknown = "unknown" // shows on first use
+)
+
+// Dialog is how a login reaches the person who logs in.
+type Dialog struct {
+	// Open asks them to open a page, and to enter the code there if there is one.
+	Open func(page, code string)
+	// Code waits for the code that the page may show in the end.
+	Code func(context.Context) (string, error)
 }
 
 var (

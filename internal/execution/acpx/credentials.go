@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"amai-agent/internal/execution"
 	"amai-agent/internal/home"
 )
 
@@ -98,26 +99,35 @@ func (l *Layer) Logout(ctx context.Context, backend string) error {
 	return fmt.Errorf("do not know how to log out of %q", backend)
 }
 
-// LoginState describes the login a backend will use, without contacting anyone.
-func (l *Layer) LoginState(backend string) string {
-	since := func(path string) (string, bool) {
-		info, err := os.Stat(filepath.Join(l.Home.Root, path))
-		if err != nil {
-			return "", false
-		}
-		return info.ModTime().Format(time.DateOnly), true
+// login says which login a backend will use, without contacting anyone, and
+// since when it has it.
+func (l *Layer) login(backend string) (state string, since time.Time) {
+	path, ok := map[string]string{"claude": ClaudeToken, "codex": CodexLogin}[backend]
+	if !ok {
+		return execution.LoginUnknown, since
 	}
-	switch backend {
-	case "claude":
-		if day, ok := since(ClaudeToken); ok {
-			return "own login, saved " + day + " (valid for a year)"
-		}
+	if info, err := os.Stat(filepath.Join(l.Home.Root, path)); err == nil {
+		return execution.LoginOwn, info.ModTime()
+	}
+	if backend == "claude" {
+		return execution.LoginShared, since
+	}
+	return execution.LoginNone, since
+}
+
+// LoginState describes the login a backend will use in words.
+func (l *Layer) LoginState(backend string) string {
+	state, since := l.login(backend)
+	day := since.Format(time.DateOnly)
+	switch {
+	case state == execution.LoginOwn && backend == "claude":
+		return "own login, saved " + day + " (valid for a year)"
+	case state == execution.LoginOwn:
+		return "own login, last refreshed " + day
+	case state == execution.LoginShared:
 		return "no login of its own, uses the one of Claude Code on this machine; `amai-agent login claude` creates one"
-	case "codex":
-		if day, ok := since(CodexLogin); ok {
-			return "own login, last refreshed " + day
-		}
-		return "not logged in; `amai-agent login codex`"
+	case state == execution.LoginNone:
+		return "not logged in; `amai-agent login " + backend + "`"
 	}
 	return "login is checked on first use"
 }

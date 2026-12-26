@@ -205,7 +205,7 @@ func resolve(path string) string {
 
 func (g *gate) describe(req permissionRequest) execution.Permission {
 	call := req.ToolCall
-	p := execution.Permission{Title: call.Title}
+	p := execution.Permission{Title: call.Title, Kind: call.Kind}
 	if p.Title == "" {
 		p.Title = call.Name
 	}

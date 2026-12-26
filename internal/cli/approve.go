@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/ergochat/readline"
 	"github.com/mattn/go-isatty"
@@ -15,9 +13,6 @@ import (
 	"amai-agent/internal/execution"
 	"amai-agent/internal/orchestrator"
 )
-
-// maxDetail bounds each line of an action's description on screen.
-const maxDetail = 2000
 
 // approver asks the person at the terminal about actions, and remembers what
 // they allowed for the rest of the session. That is kept in memory only: a
@@ -44,17 +39,13 @@ func (a *approver) approve(ctx context.Context, p execution.Permission, stop fun
 		a.out.note("✓ allowed earlier: " + p.Title)
 		return true
 	}
-	fmt.Fprintf(a.out.notes, "\n? %s\n", visible(p.Title))
-	for line := range strings.Lines(p.Detail) {
-		line = strings.TrimSuffix(line, "\n")
-		if n := utf8.RuneCountInString(line); n > maxDetail {
-			line = fmt.Sprintf("%s [… %d more characters NOT shown]", string([]rune(line)[:maxDetail]), n-maxDetail)
-		}
-		fmt.Fprintf(a.out.notes, "%s  %s%s\n", a.out.dim, visible(line), a.out.reset)
+	fmt.Fprintf(a.out.notes, "\n? %s\n", execution.Visible(p.Title))
+	for line := range strings.Lines(execution.VisibleLines(p.Detail)) {
+		fmt.Fprintf(a.out.notes, "%s  %s%s\n", a.out.dim, strings.TrimSuffix(line, "\n"), a.out.reset)
 	}
 	prompt := "allow? [y]es, [n]o: "
 	if p.Grant != "" {
-		fmt.Fprintf(a.out.notes, "%s  [s]ession covers: %s%s\n", a.out.dim, visible(p.Grant), a.out.reset)
+		fmt.Fprintf(a.out.notes, "%s  [s]ession covers: %s%s\n", a.out.dim, execution.Visible(p.Grant), a.out.reset)
 		prompt = "allow? [y]es, once / [s]ession / [n]o: "
 	}
 	// Whatever was typed before the question appeared does not answer it.
@@ -98,17 +89,4 @@ func (a *approver) watch(ctx context.Context, turn func(context.Context, orchest
 	return turn(ctx, orchestrator.TurnOptions{Emit: a.out.event, Approve: func(ctx context.Context, p execution.Permission) bool {
 		return a.approve(ctx, p, stop)
 	}})
-}
-
-// visible makes characters that could disguise an action on screen show up.
-func visible(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == utf8.RuneError) {
-			fmt.Fprintf(&b, "\\u%04x", r)
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
 }
