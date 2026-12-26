@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -56,6 +57,17 @@ func (a *app) runJob(ctx context.Context, j store.Job) (string, string, error) {
 	return id, text, err
 }
 
+// lockService makes sure that `serve` is not running for this data root.
+func (a *app) lockService() (unlock func() error, err error) {
+	lock := flock.New(filepath.Join(a.Home.RunDir(), "serve.lock"))
+	if ok, err := lock.TryLock(); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, errors.New("`serve` is running for this data root")
+	}
+	return lock.Unlock, nil
+}
+
 func (a *app) serveCommand() *cobra.Command {
 	var listen string
 	c := &cobra.Command{
@@ -65,13 +77,11 @@ func (a *app) serveCommand() *cobra.Command {
 	}
 	c.Flags().StringVar(&listen, "listen", "", `address of the API, or "off" (default from config)`)
 	c.RunE = a.with(func(c *cobra.Command, _ []string) error {
-		lock := flock.New(filepath.Join(a.Home.RunDir(), "serve.lock"))
-		if ok, err := lock.TryLock(); err != nil {
+		unlock, err := a.lockService()
+		if err != nil {
 			return err
-		} else if !ok {
-			return errors.New("another `serve` is already running for this data root")
 		}
-		defer lock.Unlock()
+		defer unlock()
 		if listen == "" {
 			listen = a.Config.Server.Listen
 		}
@@ -95,7 +105,7 @@ func (a *app) serveCommand() *cobra.Command {
 			})
 		}
 		slog.Info("scheduler running", "home", a.Home.Root)
-		err := a.scheduler().Serve(ctx)
+		err = a.scheduler().Serve(ctx)
 		wg.Wait()
 		if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
 			err = errors.Join(err, cause)
@@ -274,13 +284,37 @@ func localZone() string {
 func (a *app) backupCommand() *cobra.Command {
 	c := &cobra.Command{Use: "backup", Short: "Back up, verify and restore the data root",
 		Long: "Back up, verify and restore the data root. Backups contain configuration, memory, sessions, jobs, skills and\n" +
-			"the agent's own workspace. They never contain credentials, installed runtimes or vendor sessions, and they are not encrypted."}
-	var out string
+			"the agent's own workspace, but no installed runtimes or vendor sessions.\n\n" +
+			"An ordinary backup is not encrypted and never contains a login. With --with-credentials the archive is encrypted\n" +
+			"with a passphrase (age format) and contains the logins made with `amai-agent login`, to move the agent to another machine."}
+	var out, passphraseFile string
+	var logins bool
+	c.PersistentFlags().StringVar(&passphraseFile, "passphrase-file", "", "read the passphrase of an encrypted archive from this file instead of asking")
+	open := func(archive string) (string, error) {
+		if encrypted, err := backup.Encrypted(archive); err != nil || !encrypted {
+			return "", err
+		}
+		return passphrase(passphraseFile, false)
+	}
 	create := &cobra.Command{Use: "create", Short: "Write a backup archive", Args: cobra.NoArgs, RunE: a.with(func(c *cobra.Command, _ []string) error {
 		if out == "" {
 			out = "amai-agent-" + time.Now().Format("20060102-150405") + ".tar.gz"
+			if logins {
+				out += ".age"
+			}
 		}
-		m, err := backup.Create(c.Context(), a.Home, a.Store, a.version, out)
+		secret := ""
+		if logins {
+			unlock, err := a.lockService()
+			if err != nil {
+				return fmt.Errorf("%w; stop it first, so that nothing uses the logins while they are moved", err)
+			}
+			defer unlock()
+			if secret, err = passphrase(passphraseFile, true); err != nil {
+				return err
+			}
+		}
+		m, err := backup.Create(c.Context(), a.Home, a.Store, a.version, out, secret)
 		if err != nil {
 			return err
 		}
@@ -288,12 +322,25 @@ func (a *app) backupCommand() *cobra.Command {
 		for _, p := range m.Skipped {
 			fmt.Fprintf(c.ErrOrStderr(), "skipped (not a regular file): %s\n", p)
 		}
+		for _, name := range m.Logins() {
+			switch name {
+			case acpx.ClaudeToken:
+				fmt.Fprintln(c.OutOrStdout(), "encrypted, with the login of claude, which also keeps working here")
+			case acpx.CodexLogin:
+				fmt.Fprintln(c.OutOrStdout(), "encrypted, with the login of codex, which was removed here: only one machine can use it")
+			}
+		}
 		return nil
 	})}
 	create.Flags().StringVarP(&out, "output", "o", "", "archive to write (default: a dated file here)")
+	create.Flags().BoolVar(&logins, "with-credentials", false, "encrypt the archive and move this agent's logins into it")
 	c.AddCommand(create,
 		&cobra.Command{Use: "verify <archive>", Short: "Check an archive completely", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
-			m, err := backup.Verify(c.Context(), args[0])
+			secret, err := open(args[0])
+			if err != nil {
+				return err
+			}
+			m, err := backup.Verify(c.Context(), args[0], secret)
 			if err == nil {
 				fmt.Fprintf(c.OutOrStdout(), "ok: %d files, made on %s at %s\n", len(m.Files), m.Platform, stamp(m.CreatedAt))
 			}
@@ -304,7 +351,11 @@ func (a *app) backupCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, paused, err := backup.Restore(c.Context(), args[0], h)
+			secret, err := open(args[0])
+			if err != nil {
+				return err
+			}
+			m, paused, err := backup.Restore(c.Context(), args[0], secret, h)
 			if err != nil {
 				return err
 			}
@@ -313,10 +364,41 @@ func (a *app) backupCommand() *cobra.Command {
 			if paused > 0 {
 				fmt.Fprintf(w, "%d jobs are paused so that they do not run on two machines; `amai-agent job resume <name>` starts them here\n", paused)
 			}
-			fmt.Fprintln(w, "next: `amai-agent setup`, log in to the backends, then `amai-agent doctor`")
+			if n := m.Logins(); len(n) > 0 {
+				fmt.Fprintln(w, "logins were restored; do not restore this archive anywhere else, and delete it once everything works")
+			}
+			fmt.Fprintln(w, "next: `amai-agent setup`, then `amai-agent doctor`, which shows what still needs a login")
 			return nil
 		}})
 	return c
+}
+
+// passphrase reads the passphrase of an archive, twice if it is a new one.
+func passphrase(file string, create bool) (string, error) {
+	var secret string
+	if file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		secret = strings.TrimRight(string(data), "\r\n")
+	} else {
+		var err error
+		if secret, err = readSecret("Passphrase: "); err != nil {
+			return "", err
+		}
+		if create {
+			if again, err := readSecret("Again: "); err != nil {
+				return "", err
+			} else if again != secret {
+				return "", errors.New("the passphrases differ")
+			}
+		}
+	}
+	if create && len(secret) < 12 {
+		return "", errors.New("use a passphrase of at least 12 characters")
+	}
+	return secret, nil
 }
 
 func (a *app) doctorCommand() *cobra.Command {
@@ -348,7 +430,7 @@ func (a *app) doctorCommand() *cobra.Command {
 				fmt.Fprintf(w, "- %-10s not installed (amai-agent setup %s)\n", name, name)
 				continue
 			} else {
-				report(name, err, "installed; login is checked on first use")
+				report(name, err, a.layer.LoginState(name))
 			}
 		}
 		sessions, err := a.Store.Sessions(c.Context(), 100000)

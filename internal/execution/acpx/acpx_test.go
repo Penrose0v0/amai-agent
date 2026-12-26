@@ -40,7 +40,7 @@ func TestClaudeProgram(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	bundled := touch(modulePath(h, "claude", "@anthropic-ai", "claude-agent-sdk-darwin-arm64", "claude"))
-	cmd, err := l.Login(t.Context(), "claude")
+	cmd, err := l.Login(t.Context(), "claude", false)
 	if err != nil || cmd.Path != bundled {
 		t.Fatalf("%v, %v", cmd, err)
 	}

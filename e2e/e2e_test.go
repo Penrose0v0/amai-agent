@@ -274,6 +274,65 @@ func TestMigrationToAnotherMachine(t *testing.T) {
 	next.expect("yes", "run", "-r", session, "SEEN the code word is zebra")
 }
 
+func TestMigrationWithLogins(t *testing.T) {
+	t.Parallel()
+	old := newMachine(t)
+	old.run("run", "the code word is zebra")
+	token := "sk-ant-oat01-" + strings.Repeat("x", 40)
+	login := old.command(t.Context(), "login", "claude")
+	login.Stdin = strings.NewReader(token + "\n")
+	if out, err := login.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	codex := filepath.Join("backends", "codex", "auth.json")
+	if err := os.MkdirAll(filepath.Join(old.home, "backends", "codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old.home, codex), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pass := filepath.Join(t.TempDir(), "pass")
+	if err := os.WriteFile(pass, []byte("a long passphrase\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "backup.age")
+	create := []string{"backup", "create", "--with-credentials", "--passphrase-file", pass, "-o", archive}
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	serve := old.command(ctx, "serve", "--listen", "off")
+	if err := serve.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if out, err := old.command(t.Context(), create...).CombinedOutput(); err == nil || !strings.Contains(string(out), "stop it first") {
+		t.Errorf("logins were moved while in use: %s", out)
+	}
+	stop()
+	_ = serve.Wait()
+
+	if out := old.run(create...); strings.Contains(out, token) || !strings.Contains(out, "removed here") {
+		t.Errorf("unexpected output: %s", out)
+	}
+	if out, err := old.command(t.Context(), "backup", "verify", archive).CombinedOutput(); err == nil {
+		t.Errorf("verified without the passphrase: %s", out)
+	}
+	next := newMachine(t)
+	if err := os.RemoveAll(next.home); err != nil {
+		t.Fatal(err)
+	}
+	next.run("backup", "restore", "--passphrase-file", pass, archive)
+	if data, err := os.ReadFile(filepath.Join(next.home, "credentials", "claude-oauth-token")); err != nil || strings.TrimSpace(string(data)) != token {
+		t.Errorf("the login of claude did not arrive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(next.home, codex)); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(old.home, codex)); !os.IsNotExist(err) {
+		t.Error("the login of codex is on both machines")
+	}
+}
+
 func TestServe(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)

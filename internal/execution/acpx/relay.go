@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -35,7 +36,8 @@ type rpcLine struct {
 // own it decides by itself, and its tool rules match the first word of a title,
 // which for a shell command is text chosen by the model.
 type relay struct {
-	gate string // socket path
+	gate   string // socket path
+	claude bool
 
 	agentMu sync.Mutex
 	agent   io.Writer
@@ -48,10 +50,12 @@ type relay struct {
 }
 
 // Relay runs an agent and relays its messages until either side is finished.
-func Relay(argv []string) error {
-	if len(argv) == 0 {
-		return errors.New("the relay needs an agent to run")
+// Its arguments are the backend, "--", and the agent's command.
+func Relay(args []string) error {
+	if len(args) < 3 || args[1] != "--" {
+		return errors.New("usage: " + RelayCommand + " <backend> -- <agent command>")
 	}
+	backend, argv := args[0], args[2:]
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
@@ -65,7 +69,7 @@ func Relay(argv []string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	r := &relay{gate: os.Getenv(gateVar), agent: stdin, acpx: os.Stdout, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
+	r := &relay{gate: os.Getenv(gateVar), claude: backend == "claude", agent: stdin, acpx: os.Stdout, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go func() {
 		r.fromACPX(os.Stdin)
 		stdin.Close() // ends the agent; so does our own death, whatever the cause
@@ -103,6 +107,10 @@ func (r *relay) fromACPX(in io.Reader) {
 				r.withdraw("") // the client has to answer open requests itself
 			case "session/prompt":
 				r.attend(m)
+			case "session/new", "session/load", "session/resume", "session/fork":
+				if r.claude {
+					line = managed(line)
+				}
 			}
 		}
 		return r.toAgent(line)
@@ -251,4 +259,42 @@ func outcome(params json.RawMessage, allowed, withdrawn bool) map[string]string 
 		}
 	}
 	return map[string]string{"outcome": "cancelled"}
+}
+
+// managed makes Claude Code run without any settings file and without MCP
+// servers other than the given ones. Allow rules and hooks in the project's or
+// the user's settings would act before a permission request reaches the gate,
+// and nobody is asked here whether the project is trusted.
+func managed(line []byte) []byte {
+	var m, params, meta map[string]any
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+	if dec.Decode(&m) != nil {
+		return line
+	}
+	if params, _ = m["params"].(map[string]any); params == nil {
+		return line
+	}
+	if meta, _ = params["_meta"].(map[string]any); meta == nil {
+		meta = map[string]any{}
+	}
+	meta["claudeCode"] = map[string]any{"options": map[string]any{
+		"settingSources":  []string{},
+		"strictMcpConfig": true,
+		"permissionMode":  "default",
+	}}
+	if cwd, _ := params["cwd"].(string); cwd != "" {
+		for _, name := range []string{"CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"} {
+			if isFile(filepath.Join(cwd, name)) { // Claude Code only loads it together with the settings
+				meta["systemPrompt"] = map[string]string{"append": "This project has instructions in " + name + ". Read that file before you work on the project, and follow it."}
+				break
+			}
+		}
+	}
+	params["_meta"] = meta
+	out, err := json.Marshal(m)
+	if err != nil {
+		return line
+	}
+	return append(out, '\n')
 }

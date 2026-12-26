@@ -54,7 +54,10 @@ type agent struct {
 
 // agentFor builds the launch command and environment of a backend. This is the
 // only place that knows how individual backends differ.
-func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
+//
+// The result is written to disk. What differs between sessions or is secret
+// goes into sessionEnv.
+func (l *Layer) agentFor(backend string) (agent, error) {
 	h, cfg, loc := l.Home, l.Config.Backends[backend], loadLocated(l.Home)
 	userHome, err := os.UserHomeDir()
 	if err != nil {
@@ -82,8 +85,9 @@ func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
 		}
 	case backend == "codex":
 		err = script(modulePath(h, "codex", "@agentclientprotocol", "codex-acp", "dist", "index.js"))
-		a.Env["CODEX_CONFIG"] = codexConfig(servers)
-		a.Env["NO_BROWSER"] = "1" // never open a login page from a background run
+		a.Env["CODEX_HOME"] = codexHome(h)
+		a.Env["INITIAL_AGENT_MODE"] = "read-only" // otherwise it changes the workspace without asking
+		a.Env["NO_BROWSER"] = "1"                 // never open a login page from a background run
 		if cfg.Executable != "" {
 			a.Env["CODEX_PATH"] = cfg.Executable
 		}
@@ -102,6 +106,24 @@ func (l *Layer) agentFor(backend string, servers []MCPServer) (agent, error) {
 	return a, err
 }
 
+// sessionEnv is the environment ACPX hands on from us to the agent.
+func (l *Layer) sessionEnv(s execution.Session, servers []MCPServer) ([]string, error) {
+	switch s.Backend {
+	case "claude":
+		token, err := claudeToken(l.Home)
+		if err != nil || token == "" {
+			return nil, err
+		}
+		return []string{"CLAUDE_CODE_OAUTH_TOKEN=" + token}, nil
+	case "codex":
+		if err := writeCodexConfig(l.Home); err != nil {
+			return nil, err
+		}
+		return []string{"CODEX_CONFIG=" + codexConfig(s.Workspace, servers)}, nil
+	}
+	return nil, nil
+}
+
 // program is the backend's own command line, or "" if there is none.
 func (l *Layer) program(backend string) string {
 	paths := []string{l.Config.Backends[backend].Executable}
@@ -118,25 +140,6 @@ func (l *Layer) program(backend string) string {
 		}
 	}
 	return ""
-}
-
-// Login returns the backend's own interactive login. The bundled programs are
-// not on anyone's PATH, so a user could not start it unaided.
-func (l *Layer) Login(ctx context.Context, backend string) (*exec.Cmd, error) {
-	args, ok := map[string][]string{"claude": {"auth", "login"}, "codex": {"login"}, "pi": nil}[backend]
-	if !ok {
-		return nil, fmt.Errorf("do not know how to log in to %q", backend)
-	}
-	program := l.program(backend)
-	if program == "" {
-		return nil, notInstalled(backend)
-	}
-	cmd := exec.CommandContext(ctx, program, args...)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(loadLocated(l.Home).Node)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if backend == "pi" {
-		cmd.Env = append(cmd.Env, "PI_CODING_AGENT_DIR="+l.piDir())
-	}
-	return cmd, nil
 }
 
 func (l *Layer) piWrapper() string { return filepath.Join(l.piDir(), "pi.sh") }
@@ -165,8 +168,9 @@ func (l *Layer) acpxHome(backend string, withTools bool) string {
 }
 
 // codexConfig turns Codex's own memory off and approves our tools, whose
-// approval requests carry no tool name that an ACPX policy could match.
-func codexConfig(servers []MCPServer) string {
+// approval requests carry no tool name that could be matched. The adapter would
+// trust a workspace it does not know, and so the project's own Codex settings.
+func codexConfig(workspace string, servers []MCPServer) string {
 	settings := map[string]any{}
 	for _, s := range servers {
 		tools := map[string]any{}
@@ -178,6 +182,7 @@ func codexConfig(servers []MCPServer) string {
 	cfg := map[string]any{
 		"features": map[string]bool{"memories": false},
 		"memories": map[string]bool{"generate_memories": false, "use_memories": false},
+		"projects": map[string]any{workspace: map[string]string{"trust_level": "untrusted"}},
 	}
 	if len(settings) > 0 {
 		cfg["mcp_servers"] = settings
@@ -194,63 +199,68 @@ func (l *Layer) Available(backend string) error {
 	if !isFile(l.acpxScript()) || !isFile(loadLocated(l.Home).Node) {
 		return notInstalled("acpx")
 	}
-	_, err := l.agentFor(backend, nil)
+	_, err := l.agentFor(backend)
 	return err
 }
 
 func (l *Layer) acpxScript() string { return modulePath(l.Home, "acpx", "acpx", "dist", "cli.js") }
 
 // prepare writes the machine-local files ACPX reads and returns the arguments
-// shared by all commands for this session.
-func (l *Layer) prepare(s execution.Session, withTools bool) ([]string, error) {
+// shared by all commands for this session, and their environment.
+func (l *Layer) prepare(s execution.Session, withTools bool) (args, env []string, err error) {
 	if err := l.Available(s.Backend); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var servers []MCPServer
 	if withTools {
 		servers = l.Servers(s)
 	}
-	a, err := l.agentFor(s.Backend, servers)
+	a, err := l.agentFor(s.Backend)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if withTools {
-		a.Argv = append([]string{l.Self, RelayCommand, "--"}, a.Argv...)
+	if env, err = l.sessionEnv(s, servers); err != nil {
+		return nil, nil, err
 	}
+	kind := s.Backend
+	if len(l.Config.Backends[kind].Argv) > 0 {
+		kind = "custom"
+	}
+	a.Argv = append([]string{l.Self, RelayCommand, kind, "--"}, a.Argv...)
 	if err := writeJSON(filepath.Join(l.acpxHome(s.Backend, withTools), ".acpx", "config.json"), map[string]any{
 		"agents": map[string]agent{s.Backend: a},
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	args := []string{l.acpxScript(), "--cwd", s.Workspace, "--format", "json", "--json-strict",
+	args = []string{l.acpxScript(), "--cwd", s.Workspace, "--format", "json", "--json-strict",
 		"--ttl", fmt.Sprint(int(time.Duration(l.Config.WarmTTL).Seconds())), "--no-terminal"}
 	if model := s.Model; model != "" {
 		args = append(args, "--model", model)
 	}
 	if s.Backend == "pi" {
 		if err := l.writePiWrapper(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if !withTools {
-		return append(args, "--deny-all", s.Backend), nil
+		return append(args, "--deny-all", s.Backend), env, nil
 	}
 	mcpFile := filepath.Join(l.Home.BackendsDir(), "mcp", s.Name+"-"+s.Backend+".json")
 	if err := writeJSON(mcpFile, map[string]any{"mcpServers": acpServers(servers)}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.Backend == "pi" { // its adapter ignores ACP's server list
 		if err := writeJSON(filepath.Join(l.piDir(), "mcp.json"), map[string]any{"mcpServers": piServers(servers)}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	mode, _, err := home.SplitPermissions(s.Permissions)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The mode only governs what agents ask ACPX itself to do (its fs methods).
 	// Permission requests never reach it: the relay brings them to our gate.
-	return append(args, "--mcp-config", mcpFile, "--"+mode, s.Backend), nil
+	return append(args, "--mcp-config", mcpFile, "--"+mode, s.Backend), env, nil
 }
 
 func acpServers(servers []MCPServer) []map[string]any {
@@ -292,24 +302,23 @@ func writeJSON(path string, v any) error {
 	return home.WriteFile(path, data, 0o600)
 }
 
-// environ is the user's environment without the traces of an enclosing agent
-// session, which would make a nested Claude Code misbehave.
-func environ(acpxHome, gate string) []string {
+// cleanEnviron is the user's environment without the traces of an enclosing
+// agent session, which would make a nested Claude Code misbehave.
+func cleanEnviron() []string {
 	keep := []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR"}
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		nested := name == "CLAUDECODE" || strings.HasPrefix(name, "CLAUDE_") && !slices.Contains(keep, name)
-		if !nested && name != "HOME" {
+		if name != "CLAUDECODE" && (!strings.HasPrefix(name, "CLAUDE_") || slices.Contains(keep, name)) {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "HOME="+acpxHome, gateVar+"="+gate)
+	return env
 }
 
-func (l *Layer) command(ctx context.Context, acpxHome, gate string, args []string) *exec.Cmd {
+func (l *Layer) command(ctx context.Context, acpxHome string, env, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, loadLocated(l.Home).Node, args...)
-	cmd.Env = environ(acpxHome, gate)
+	cmd.Env = append(append(cleanEnviron(), "HOME="+acpxHome), env...)
 	// Its own process group: Ctrl-C reaches us, and we ask ACPX to cancel.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
@@ -324,13 +333,14 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 		defer mu.Unlock()
 		t.Emit(e)
 	}
-	args, err := l.prepare(s, true)
+	args, env, err := l.prepare(s, true)
 	if err != nil {
 		return execution.Result{}, err
 	}
+	env = append(env, gateVar+"="+l.gatePath(s))
 	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(l.Config.TurnTimeout), execution.ErrTimeout)
 	defer cancel()
-	ensured, err := l.ensure(ctx, s, args)
+	ensured, err := l.ensure(ctx, s, env, args)
 	if err != nil {
 		return execution.Result{}, err
 	}
@@ -346,23 +356,23 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 		return execution.Result{}, err
 	}
 	defer closeGate()
-	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), l.gatePath(s), append(args, "prompt", "-s", s.Name, "--file", "-"), t.Resume, t.Text, emit)
+	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, append(args, "prompt", "-s", s.Name, "--file", "-"), t.Resume, t.Text, emit)
 }
 
 func (l *Layer) Exec(ctx context.Context, s execution.Session, text string) (execution.Result, error) {
-	args, err := l.prepare(s, false)
+	args, env, err := l.prepare(s, false)
 	if err != nil {
 		return execution.Result{}, err
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(l.Config.TurnTimeout), execution.ErrTimeout)
 	defer cancel()
-	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, false), "", append(args, "exec", "--file", "-"), "", text, func(execution.Event) {})
+	return l.run(ctx, s.Backend, l.acpxHome(s.Backend, false), env, append(args, "exec", "--file", "-"), "", text, func(execution.Event) {})
 }
 
 // ensure makes sure ACPX has a record for the session and reports whether it
 // had to create one.
-func (l *Layer) ensure(ctx context.Context, s execution.Session, args []string) (created bool, err error) {
-	cmd := l.command(ctx, l.acpxHome(s.Backend, true), l.gatePath(s), append(slices.Clone(args), "sessions", "ensure", "--name", s.Name))
+func (l *Layer) ensure(ctx context.Context, s execution.Session, env, args []string) (created bool, err error) {
+	cmd := l.command(ctx, l.acpxHome(s.Backend, true), env, append(slices.Clone(args), "sessions", "ensure", "--name", s.Name))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -389,10 +399,10 @@ func (l *Layer) ensure(ctx context.Context, s execution.Session, args []string) 
 }
 
 // run executes a prompt command and interprets its ACP message stream.
-func (l *Layer) run(ctx context.Context, backend, acpxHome, gate string, args []string, resume, text string, emit func(execution.Event)) (execution.Result, error) {
+func (l *Layer) run(ctx context.Context, backend, acpxHome string, env, args []string, resume, text string, emit func(execution.Event)) (execution.Result, error) {
 	ctx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
-	cmd := l.command(ctx, acpxHome, gate, args)
+	cmd := l.command(ctx, acpxHome, env, args)
 	cmd.Stdin = strings.NewReader(text)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

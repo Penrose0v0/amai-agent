@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"amai-agent/internal/execution/acpx"
 	"amai-agent/internal/home"
 	"amai-agent/internal/store"
 )
@@ -53,7 +54,7 @@ func source(t *testing.T) (home.Home, *store.Store, string) {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "b.tar.gz")
-	m, err := Create(t.Context(), h, st, "test", archive)
+	m, err := Create(t.Context(), h, st, "test", archive, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,14 +66,14 @@ func source(t *testing.T) (home.Home, *store.Store, string) {
 
 func TestRoundTrip(t *testing.T) {
 	h, st, archive := source(t)
-	if _, err := Create(t.Context(), h, st, "test", archive); err == nil {
+	if _, err := Create(t.Context(), h, st, "test", archive, ""); err == nil {
 		t.Error("an existing file was overwritten")
 	}
-	if _, _, err := Restore(t.Context(), archive, h); err == nil || !strings.Contains(err.Error(), "not empty") {
+	if _, _, err := Restore(t.Context(), archive, "", h); err == nil || !strings.Contains(err.Error(), "not empty") {
 		t.Errorf("restored over live data: %v", err)
 	}
 	next := home.Home{Root: filepath.Join(t.TempDir(), "new", "data")}
-	_, paused, err := Restore(t.Context(), archive, next)
+	_, paused, err := Restore(t.Context(), archive, "", next)
 	if err != nil || paused != 1 {
 		t.Fatalf("paused %d, %v", paused, err)
 	}
@@ -177,10 +178,11 @@ func TestDamagedAndHostileArchivesAreRejected(t *testing.T) {
 		"path traversal": rename("memory/../../escaped"),
 		"absolute path":  rename("/tmp/escaped"),
 		"credentials":    rename("credentials/api-token"),
+		"a plain login":  rename(acpx.ClaudeToken),
 	}
 	for name, edit := range cases {
 		target := home.Home{Root: filepath.Join(t.TempDir(), "data")}
-		if _, _, err := Restore(t.Context(), rewrite(t, archive, edit), target); err == nil {
+		if _, _, err := Restore(t.Context(), rewrite(t, archive, edit), "", target); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 		if left, _ := os.ReadDir(filepath.Dir(target.Root)); len(left) != 0 {
@@ -195,7 +197,63 @@ func TestDamagedAndHostileArchivesAreRejected(t *testing.T) {
 	if err := os.WriteFile(cut, data[:len(data)/2], 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Verify(t.Context(), cut); err == nil {
+	if _, err := Verify(t.Context(), cut, ""); err == nil {
 		t.Error("truncated archive accepted")
+	}
+}
+
+func TestLoginsMoveOnlyEncrypted(t *testing.T) {
+	h, st, plain := source(t)
+	logins := map[string]string{acpx.ClaudeToken: "claude-secret", acpx.CodexLogin: "codex-secret"}
+	if err := os.MkdirAll(filepath.Join(h.BackendsDir(), "codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range logins {
+		if err := home.WriteFile(filepath.Join(h.Root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Remove(plain)
+	if m, err := Create(t.Context(), h, st, "test", plain, ""); err != nil || len(m.Logins()) != 0 {
+		t.Fatalf("a plain archive has %v, %v", m.Logins(), err)
+	}
+	const pass = "correct horse battery"
+	archive := filepath.Join(t.TempDir(), "b.age")
+	m, err := Create(t.Context(), h, st, "test", archive, pass)
+	if err != nil || len(m.Logins()) != 2 {
+		t.Fatalf("%v, %v", m.Logins(), err)
+	}
+	if yes, err := Encrypted(archive); !yes || err != nil {
+		t.Fatal("not encrypted", err)
+	}
+	if left, _ := os.ReadDir(h.CacheDir()); len(left) != 1 { // the file x of source
+		t.Errorf("left %v behind", left)
+	}
+	// Codex's login exists once, Claude's token may be in both places.
+	if _, err := os.Stat(filepath.Join(h.Root, acpx.CodexLogin)); !os.IsNotExist(err) {
+		t.Error("the login of codex is still here")
+	}
+	if _, err := os.Stat(filepath.Join(h.Root, acpx.ClaudeToken)); err != nil {
+		t.Error(err)
+	}
+	for _, wrong := range []string{"", "something else"} {
+		if _, err := Verify(t.Context(), archive, wrong); err == nil {
+			t.Errorf("opened with %q", wrong)
+		}
+	}
+	next := home.Home{Root: filepath.Join(t.TempDir(), "data")}
+	if _, _, err := Restore(t.Context(), archive, pass, next); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range logins {
+		path := filepath.Join(next.Root, name)
+		data, _ := os.ReadFile(path)
+		info, err := os.Stat(path)
+		if err != nil || string(data) != text || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %q, %v", name, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(next.Root, "credentials/token")); !os.IsNotExist(err) {
+		t.Error("another credential was included")
 	}
 }

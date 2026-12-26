@@ -1,6 +1,7 @@
 // Package backup copies the portable part of a data root to one archive and
-// restores it on the same or another machine. Credentials, vendor sessions,
-// installed runtimes and caches are never included.
+// restores it on the same or another machine. Vendor sessions, installed
+// runtimes and caches are never included, and logins only on request and only
+// in an encrypted archive.
 package backup
 
 import (
@@ -23,6 +24,9 @@ import (
 	"strings"
 	"time"
 
+	"filippo.io/age"
+
+	"amai-agent/internal/execution/acpx"
 	"amai-agent/internal/home"
 	"amai-agent/internal/store"
 )
@@ -47,6 +51,21 @@ type Manifest struct {
 	Skipped   []string  `json:"skipped,omitempty"` // symlinks and special files
 }
 
+// Logins returns the logins in the archive.
+func (m Manifest) Logins() []string {
+	var out []string
+	for _, f := range m.Files {
+		if slices.Contains(secrets, f.Path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// secrets are archived only when a passphrase is given. The API token and
+// Amai's token are not among them: they belong to a machine.
+var secrets = []string{acpx.ClaudeToken, acpx.CodexLogin}
+
 type File struct {
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
@@ -57,9 +76,13 @@ type File struct {
 // Create writes an archive to target, which must not exist. The database is a
 // consistent snapshot; other files are staged first so that the manifest
 // describes exactly the archived bytes even while the agent is running.
-func Create(ctx context.Context, h home.Home, st *store.Store, version, target string) (Manifest, error) {
-	m := Manifest{Format: formatVersion, Version: version, CreatedAt: time.Now().UTC().Truncate(time.Second), Platform: runtime.GOOS + "/" + runtime.GOARCH}
-	target, err := filepath.Abs(target)
+//
+// With a passphrase the archive is encrypted and includes the logins. The Codex
+// login is moved, not copied: two machines refreshing it would lock each other
+// out. It is removed here once the finished archive has been read back.
+func Create(ctx context.Context, h home.Home, st *store.Store, version, target, passphrase string) (m Manifest, err error) {
+	m = Manifest{Format: formatVersion, Version: version, CreatedAt: time.Now().UTC().Truncate(time.Second), Platform: runtime.GOOS + "/" + runtime.GOARCH}
+	target, err = filepath.Abs(target)
 	if err != nil {
 		return m, err
 	}
@@ -109,6 +132,16 @@ func Create(ctx context.Context, h home.Home, st *store.Store, version, target s
 			return m, err
 		}
 	}
+	if passphrase != "" {
+		for _, name := range secrets {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(stage, name)), 0o700); err != nil {
+				return m, err
+			}
+			if err := copyFile(filepath.Join(h.Root, name), filepath.Join(stage, name)); err != nil {
+				return m, err
+			}
+		}
+	}
 	err = filepath.WalkDir(stage, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -132,14 +165,66 @@ func Create(ctx context.Context, h home.Home, st *store.Store, version, target s
 		return m, err
 	}
 	defer os.Remove(out.Name())
-	err = write(out, stage, m)
+	if passphrase == "" {
+		err = write(out, stage, m)
+	} else {
+		err = encrypt(out, passphrase, func(w io.Writer) error { return write(w, stage, m) })
+	}
 	if err == nil {
 		err = out.Sync()
 	}
 	if err = errors.Join(err, out.Close()); err != nil {
 		return m, err
 	}
-	return m, os.Rename(out.Name(), target)
+	if err := os.Rename(out.Name(), target); err != nil || passphrase == "" {
+		return m, err
+	}
+	if _, err := Verify(ctx, target, passphrase); err != nil {
+		os.Remove(target)
+		return m, err
+	}
+	login := filepath.Join(h.Root, acpx.CodexLogin)
+	if now, err := describe(login); err == nil && !slices.ContainsFunc(m.Files, func(f File) bool { return f.SHA256 == now.SHA256 }) {
+		os.Remove(target)
+		return m, errors.New("Codex refreshed its login meanwhile; try again when it is idle")
+	}
+	if err := os.Remove(login); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return m, err
+	}
+	return m, nil
+}
+
+func encrypt(out io.Writer, passphrase string, write func(io.Writer) error) error {
+	to, err := age.NewScryptRecipient(passphrase)
+	if err != nil {
+		return err
+	}
+	w, err := age.Encrypt(out, to)
+	if err != nil {
+		return err
+	}
+	return errors.Join(write(w), w.Close())
+}
+
+const ageHeader = "age-encryption.org/v1"
+
+// Encrypted reports whether reading an archive takes a passphrase.
+func Encrypted(archive string) (bool, error) {
+	in, err := os.Open(archive)
+	if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	head := make([]byte, len(ageHeader))
+	_, err = io.ReadFull(in, head)
+	return string(head) == ageHeader, ignoreShort(err)
+}
+
+func ignoreShort(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil // reported when it is read as an archive
+	}
+	return err
 }
 
 func write(w io.Writer, stage string, m Manifest) error {
@@ -225,20 +310,20 @@ func checkDatabase(p string) error {
 }
 
 // Verify checks an archive completely without extracting it anywhere permanent.
-func Verify(ctx context.Context, archive string) (Manifest, error) {
+func Verify(ctx context.Context, archive, passphrase string) (Manifest, error) {
 	dir, err := os.MkdirTemp("", "amai-verify-*")
 	if err != nil {
 		return Manifest{}, err
 	}
 	defer os.RemoveAll(dir)
-	return extract(ctx, archive, dir)
+	return extract(ctx, archive, passphrase, dir)
 }
 
 // Restore unpacks an archive into a data root that does not exist yet or is
 // empty. Nothing appears there until the whole archive has been verified.
 // Scheduled jobs come back paused, because the machine the archive came from
 // may still be running them.
-func Restore(ctx context.Context, archive string, h home.Home) (m Manifest, paused int64, err error) {
+func Restore(ctx context.Context, archive, passphrase string, h home.Home) (m Manifest, paused int64, err error) {
 	if entries, err := os.ReadDir(h.Root); err == nil && len(entries) > 0 {
 		return m, 0, fmt.Errorf("%s is not empty; restore into a new data root, or move the old one away first", h.Root)
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -253,7 +338,7 @@ func Restore(ctx context.Context, archive string, h home.Home) (m Manifest, paus
 		return m, 0, err
 	}
 	defer os.RemoveAll(stage)
-	if m, err = extract(ctx, archive, stage); err != nil {
+	if m, err = extract(ctx, archive, passphrase, stage); err != nil {
 		return m, 0, err
 	}
 	staged := home.Home{Root: stage}
@@ -275,14 +360,28 @@ func Restore(ctx context.Context, archive string, h home.Home) (m Manifest, paus
 }
 
 // extract unpacks into dir and checks every byte against the manifest.
-func extract(ctx context.Context, archive, dir string) (Manifest, error) {
+func extract(ctx context.Context, archive, passphrase, dir string) (Manifest, error) {
 	var m Manifest
 	in, err := os.Open(archive)
 	if err != nil {
 		return m, err
 	}
 	defer in.Close()
-	gz, err := gzip.NewReader(in)
+	encrypted, err := Encrypted(archive)
+	if err != nil {
+		return m, err
+	}
+	var plain io.Reader = in
+	if encrypted {
+		from, err := age.NewScryptIdentity(passphrase)
+		if err != nil {
+			return m, err
+		}
+		if plain, err = age.Decrypt(in, from); err != nil {
+			return m, fmt.Errorf("wrong passphrase or damaged archive: %w", err)
+		}
+	}
+	gz, err := gzip.NewReader(plain)
 	if err != nil {
 		return m, fmt.Errorf("not a backup archive: %w", err)
 	}
@@ -299,7 +398,7 @@ func extract(ctx context.Context, archive, dir string) (Manifest, error) {
 	}
 	expected := map[string]File{}
 	for _, f := range m.Files {
-		if !allowed(f.Path) {
+		if !allowed(f.Path) && !(encrypted && slices.Contains(secrets, f.Path)) {
 			return m, fmt.Errorf("unexpected path %q in archive", f.Path)
 		}
 		expected[f.Path] = f

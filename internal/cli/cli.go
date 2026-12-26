@@ -20,6 +20,7 @@ import (
 
 	"github.com/ergochat/readline"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"amai-agent/internal/amai"
 	"amai-agent/internal/execution"
@@ -78,9 +79,9 @@ func newRoot(a *app) *cobra.Command {
 	root.RunE = chat.RunE
 	root.Flags().AddFlagSet(chat.Flags())
 	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(),
-		a.setupCommand(), a.loginCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
+		a.setupCommand(), a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
 		&cobra.Command{Use: acpx.RelayCommand, Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
-			return acpx.Relay(args[1:]) // after "--"
+			return acpx.Relay(args)
 		}},
 		&cobra.Command{Use: "version", Short: "Print the version", Args: cobra.NoArgs, Run: func(c *cobra.Command, _ []string) {
 			fmt.Fprintln(c.OutOrStdout(), a.version)
@@ -431,20 +432,68 @@ func printMemories(out io.Writer, list ...memory.Entry) {
 }
 
 func (a *app) loginCommand() *cobra.Command {
-	return &cobra.Command{
+	var device bool
+	c := &cobra.Command{
 		Use:   "login <backend>",
-		Short: "Log in to a backend with its own login",
-		Long:  "Run the backend's own login. Claude Code and Codex share it with their normal installation.\nPi opens interactively: type /login, then leave with Ctrl-D.",
-		Args:  cobra.ExactArgs(1),
-		RunE: a.with(func(c *cobra.Command, args []string) error {
-			cmd, err := a.layer.Login(c.Context(), args[0])
+		Short: "Give this agent a login of its own",
+		Long: "Give this agent a login of its own. Your normal Claude Code and Codex are not affected.\n\n" +
+			"claude  `claude setup-token` creates a token that is valid for a year. Paste it when asked, or pipe it in.\n" +
+			"codex   Opens the browser; --device-auth shows a code to enter on any device instead.\n" +
+			"pi      Opens interactively: type /login, then leave with Ctrl-D.",
+		Args: cobra.ExactArgs(1),
+	}
+	c.Flags().BoolVar(&device, "device-auth", false, "codex: log in with a code, for a machine without a browser")
+	c.RunE = a.with(func(c *cobra.Command, args []string) error {
+		if args[0] == "claude" && !term.IsTerminal(int(os.Stdin.Fd())) {
+			token, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
 			if err != nil {
 				return err
 			}
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-			return cmd.Run()
+			return acpx.SaveClaudeToken(a.Home, string(token))
+		}
+		cmd, err := a.layer.Login(c.Context(), args[0], device)
+		if err != nil {
+			return err
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+		if args[0] == "claude" {
+			token, err := readSecret("Paste the token here (it is not shown): ")
+			if err != nil {
+				return err
+			}
+			if err := acpx.SaveClaudeToken(a.Home, token); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintln(c.OutOrStdout(), args[0]+": "+a.layer.LoginState(args[0]))
+		return nil
+	})
+	return c
+}
+
+func (a *app) logoutCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout <backend>",
+		Short: "Forget this agent's own login",
+		Long:  "Forget this agent's own login. A Claude token stays valid until it is revoked in the settings on claude.ai.",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.with(func(c *cobra.Command, args []string) error {
+			return a.layer.Logout(c.Context(), args[0])
 		}),
 	}
+}
+
+func readSecret(prompt string) (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", errors.New("this needs a terminal")
+	}
+	fmt.Fprint(os.Stderr, prompt)
+	data, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	return string(data), err
 }
 
 func (a *app) setupCommand() *cobra.Command {
