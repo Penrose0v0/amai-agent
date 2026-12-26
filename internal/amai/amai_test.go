@@ -37,8 +37,11 @@ func fakeAmai(t *testing.T, token string) *httptest.Server {
 
 func connect(t *testing.T, u *Upstream) *mcp.ClientSession {
 	t.Helper()
-	srv, stop := u.proxy(t.Context())
-	t.Cleanup(stop)
+	srv := newProxy("")
+	if upstream, tools := u.attach(t.Context()); upstream != nil {
+		t.Cleanup(func() { upstream.Close() })
+		forward(srv, upstream, tools)
+	}
 	here, there := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(t.Context(), there, nil); err != nil {
 		t.Fatal(err)

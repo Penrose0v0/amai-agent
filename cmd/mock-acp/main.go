@@ -5,7 +5,8 @@
 // The last line of a prompt selects what it does:
 //
 //	SEEN <word>          answers yes or no: did this session ever receive <word>?
-//	CALL <tool> <json>   asks permission, then calls the amai-agent MCP tool
+//	CALL <tool> <json>   asks permission, then calls the amai-agent MCP tool,
+//	                     or with <server>/<tool> another server's
 //	EDIT [path]          asks permission to edit a file, reports the decision
 //	READ <path>          asks permission to read a file, reports the decision
 //	RUN <command>        asks permission to run a command, reports the decision
@@ -251,11 +252,15 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 		return strings.ToLower(verb) + " refused"
 	case "CALL":
 		tool, args, _ := strings.Cut(rest, " ")
-		name := "mcp__amai-agent__" + tool
+		srv, name, ok := strings.Cut(tool, "/")
+		if !ok {
+			srv, name = "amai-agent", tool
+		}
+		tool, name = name, "mcp__"+srv+"__"+name
 		if !s.ask(id, toolCall{Name: name, Title: name, Kind: "other"}) {
 			return "tool refused"
 		}
-		out, err := call(ctx, sess, tool, json.RawMessage(args))
+		out, err := call(ctx, sess, srv, tool, json.RawMessage(args))
 		if err != nil {
 			return "tool error: " + err.Error()
 		}
@@ -298,9 +303,9 @@ func (s *server) ask(id string, c toolCall) bool {
 	return r.Outcome.OptionID == "yes"
 }
 
-func call(ctx context.Context, sess *session, tool string, args json.RawMessage) (string, error) {
+func call(ctx context.Context, sess *session, server, tool string, args json.RawMessage) (string, error) {
 	for _, srv := range sess.servers {
-		if srv.Name != "amai-agent" {
+		if srv.Name != server {
 			continue
 		}
 		cmd := exec.Command(srv.Command, srv.Args...)
@@ -327,5 +332,5 @@ func call(ctx context.Context, sess *session, tool string, args json.RawMessage)
 		}
 		return out.String(), nil
 	}
-	return "", fmt.Errorf("no amai-agent MCP server was offered")
+	return "", fmt.Errorf("no MCP server %q was offered", server)
 }

@@ -389,3 +389,15 @@ func eventually(t *testing.T, limit time.Duration, ok func() bool) {
 	}
 	t.Fatal("timed out waiting")
 }
+
+func (m *machine) appendConfig(text string) {
+	m.t.Helper()
+	path := filepath.Join(m.home, "config.toml")
+	old, err := os.ReadFile(path)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(old, text...), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+}

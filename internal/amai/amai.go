@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,7 +31,10 @@ const Name = "amai"
 // Tools of Amai's MCP server, all read-only and safe to approve without asking.
 var Tools = []string{"search_memory", "get_timeline", "get_memory", "get_evidence", "search_observations", "get_observation"}
 
-const connectTimeout = 3 * time.Second
+const (
+	connectTimeout = 3 * time.Second
+	retryEvery     = 30 * time.Second
+)
 
 // Upstream is Amai's own MCP server.
 type Upstream struct {
@@ -110,27 +114,60 @@ func (u *Upstream) Probe(ctx context.Context) ([]string, error) {
 
 // Proxy serves Amai's tools to a backend over stdio. Backends talk to this
 // proxy rather than to Amai so that they see a healthy server without tools
-// when Amai is offline, and so that they never hold Amai's token.
+// while Amai is offline, and so that they never hold Amai's token.
 func (u *Upstream) Proxy(ctx context.Context) error {
-	srv, stop := u.proxy(ctx)
-	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn, list := u.attach(ctx)
+	instructions := ""
+	if conn != nil {
+		instructions = conn.InitializeResult().Instructions
+	}
+	srv := newProxy(instructions)
+	var background sync.WaitGroup
+	defer background.Wait()
+	defer cancel()
+	background.Go(func() {
+		for conn == nil { // Amai may be started, or give access, later
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(retryEvery):
+				conn, list = u.attach(ctx)
+			}
+		}
+		defer conn.Close()
+		forward(srv, conn, list)
+		<-ctx.Done()
+	})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 
-func (u *Upstream) proxy(ctx context.Context) (*mcp.Server, func()) {
-	srv := mcp.NewServer(&mcp.Implementation{Name: Name, Version: "1"}, &mcp.ServerOptions{
-		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
+func newProxy(instructions string) *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: Name, Version: "1"}, &mcp.ServerOptions{
+		Instructions: instructions,
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}}})
+}
+
+// attach connects and lists the tools, or returns nil if Amai is not available.
+func (u *Upstream) attach(ctx context.Context) (*mcp.ClientSession, []*mcp.Tool) {
 	conn, err := u.connect(ctx)
 	if err != nil {
-		slog.Info("amai is offline", "error", err)
-		return srv, func() {}
+		slog.Info("amai is not available", "error", err)
+		return nil, nil
 	}
 	list, err := conn.ListTools(ctx, nil)
 	if err != nil {
 		slog.Info("amai offers no tools", "error", err)
-		return srv, func() { conn.Close() }
+		conn.Close()
+		return nil, nil
 	}
-	for _, tool := range list.Tools {
+	return conn, list.Tools
+}
+
+// forward adds the known tools to the proxy and tells the backend.
+func forward(srv *mcp.Server, conn *mcp.ClientSession, tools []*mcp.Tool) {
+	for _, tool := range tools {
 		if !slices.Contains(Tools, tool.Name) {
 			continue // only what is known to be read-only
 		}
@@ -142,7 +179,6 @@ func (u *Upstream) proxy(ctx context.Context) (*mcp.Server, func()) {
 			return res, nil
 		})
 	}
-	return srv, func() { conn.Close() }
 }
 
 type bearer string
