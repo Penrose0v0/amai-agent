@@ -26,7 +26,7 @@ AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaud
 | `internal/memory` | Markdown 记忆与检索索引 |
 | `internal/mcpserver` | 提供给后端的记忆工具 |
 | `internal/scheduler` | 定时任务 |
-| `internal/backup` | 备份、校验、恢复 |
+| `internal/backup` | 备份、校验、恢复；含登录时加密 |
 | `internal/amai` | 可选的 Amai 连接 |
 | `internal/home` | 数据目录、配置、可移植路径 |
 | `cmd/mock-acp` | 测试用的确定性 ACP Agent |
@@ -40,7 +40,8 @@ AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaud
 - 后端特有的逻辑只出现在 `internal/execution/acpx`。
 - 不修改使用者的 `~/.claude`、`~/.codex` 配置，不在数据目录外留文件（Claude Code、Codex 自己保存的会话除外）。
 - 存进数据库的路径先经过 `home.Portable`，读出后用 `home.Expand`。
-- 凭据和原始 ACPX 事件流（含账号邮箱）不进日志、不进备份。
+- 凭据和原始 ACPX 事件流（含账号邮箱）不进日志；凭据只进加密的备份，Codex 的登录只能移走，不能留两份。
+- 不读取、不复制使用者日常 CLI 的登录。
 - 定时任务宁可漏一次，不可重复执行。
 - 权限只由 `internal/execution/acpx` 的 gate 决定；没有人能回答时拒绝；判断不使用标题等模型能控制的文字。
 - 记忆的 Markdown 是事实源，索引可以随时删掉重建。

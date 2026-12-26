@@ -28,7 +28,7 @@ ACP（Agent Client Protocol）的命令行客户端，带会话记录、排队�
 - 记忆：Markdown 加 SQLite 索引；向量 0.7、文本 0.3，最低分 0.35，半衰期 30 天，MMR 0.7。→ 借鉴了 Markdown 为事实源、索引可重建、时间衰减。
 - **与文档不符**：文档说支持中文，默认的 unicode61 分词实际搜不到中文词。
 - 定时任务：用唯一索引防重复，错过合并，失败退避。→ 采用。
-- 恢复备份不改写绝对路径，备份包含凭据。→ 两点都反过来做。
+- 恢复备份不改写绝对路径，备份包含凭据。→ 路径改为可移植；凭据默认不含，要含就加密。
 
 ## Hermes Agent（66cfec62）
 
@@ -39,6 +39,14 @@ ACP（Agent Client Protocol）的命令行客户端，带会话记录、排队�
 - 定时任务最多执行一次；迁移后全部暂停。→ 采用。
 - 切换时带 32k 字符的种子上下文。→ 交接预算的参考。
 - 没有找到它关闭 Claude Code、Codex 原生记忆的做法。
+
+## 登录凭据
+
+来自官方文档，标了"实测"的除外。
+
+- **Claude Code**：macOS 存在 Keychain，锁住时退回 `~/.claude/.credentials.json`；会自动刷新。`claude setup-token` 另外生成一个一年有效的令牌，它不保存，经 `CLAUDE_CODE_OAUTH_TOKEN` 使用，优先于 Keychain，不刷新。→ 用它，不碰 Keychain。
+- **Codex**：`$CODEX_HOME/auth.json` 或系统凭据库，由 `cli_auth_credentials_store` 决定。文档允许把 `auth.json` 拷到另一台机器，但刷新令牌会轮换，一份只能给一台机器用。→ 独立的 `CODEX_HOME`，存文件，迁移时移走。
+- **OpenClaw** 的备份包含凭据，不加密。→ 含登录的归档必须加密。
 
 ## 没有直接采用其中任何一个
 
