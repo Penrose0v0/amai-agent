@@ -6,30 +6,17 @@
 
 ## macOS
 
-保存为 `~/Library/LaunchAgents/com.amai.agent.plist`，把 `USER` 换成自己的用户名：
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.amai.agent</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/USER/.local/bin/amai-agent</string>
-    <string>serve</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>/Users/USER/.amai-agent/run/serve.log</string>
-</dict>
-</plist>
-```
-
 ```sh
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amai.agent.plist
-launchctl bootout gui/$(id -u)/com.amai.agent        # 停止
+amai-agent service install      # 安装并启动，登录后自动运行，退出后自动重启
+amai-agent service status
+amai-agent service uninstall    # 停止并移除，数据保留
 ```
+
+它在 `~/Library/LaunchAgents` 写一个登录项（`com.amai.agent`），日志在 `~/.amai-agent/run/serve.log`。不需要管理员权限。安装时的 `PATH` 会记下来，后端执行的命令要靠它。
+
+**升级**：`make install && amai-agent setup && amai-agent service install`。数据库需要时自动迁移；之前先 `backup create`，因为旧版本打不开升级后的数据库。
+
+**卸载**：`amai-agent service uninstall`，删除 `~/.local/bin/amai-agent` 和 `~/.amai-agent`。Claude Code 在 `~/.claude/projects` 里留下的会话记录是它自己的，按目录名删除。在 claude.ai 撤销令牌，在 Amai 里撤销授权。
 
 Mac 休眠时任务不会执行，醒来后补一次（错过多次也只补一次）。刚醒来网络还没连上没关系：真实 Claude 在断网 25 秒后自己接着完成了。
 
@@ -45,7 +32,7 @@ scripts/observe.sh report    # 汇总
 scripts/observe.sh stop
 ```
 
-只读取，不影响服务。记录内存、CPU、磁盘、没有退出的后端进程；汇总里有服务和机器的重启次数、休眠时长、内存前后对比、任务的成功与失败、晚执行、**重复执行**和逾期未执行。脚本里的路径会写进登录项，移动仓库后重新 `stop`、`start`。
+只读取，不影响服务；不记录也不显示提示、回答、任务名和错误原文。记录内存、CPU、磁盘、没有退出的后端进程、Amai 是否可达；汇总里有服务和机器的重启次数、非正常退出、休眠时长、内存前后对比、任务和对话的成功与失败（按未登录、超时等分类）、晚执行、**重复执行**和逾期未执行。脚本里的路径会写进登录项，移动仓库后重新 `stop`、`start`。
 
 ## 在另一台机器上验收
 
@@ -53,11 +40,52 @@ scripts/observe.sh stop
 
 | 步骤 | 预期 |
 |---|---|
-| `amai-agent login claude`，在浏览器里登录；再 `amai-agent run "你好"` | 有回答 |
+| `amai-agent doctor`；`amai-agent run "你好"` | 登录可用，有回答 |
 | 合上盖子 30 分钟再打开 | `job runs` 里醒来后 1 分钟内补一次，没有重复 |
 | 关掉 Wi-Fi，等一次任务开始，1 分钟内再打开 | 任务成功，只是用时更长 |
 | 重启并登录 | 不用做任何事，任务继续；`observe.sh report` 显示机器重启 1 次 |
 | 一周后 `observe.sh report` | 重复 0、逾期 0，内存前后四分之一相近 |
+
+## 搬到另一台机器
+
+```sh
+# 旧机器
+amai-agent service uninstall
+amai-agent job pause <任务>                                   # 旧机器还要继续用时
+amai-agent backup create --with-credentials -o agent.age
+scp agent.age 新机器:
+
+# 新机器，先放好 amai-agent 程序
+amai-agent backup restore agent.age
+amai-agent setup && amai-agent doctor
+amai-agent relocate <旧目录> <新目录>                          # 工作目录变了时
+amai-agent job resume <任务>
+amai-agent service install
+```
+
+一份加密备份只恢复一次，确认可用后删除：Codex 的登录刷新后，再恢复出来的那份就失效了，需要重新 `login codex`。
+
+## 连接另一台机器上的 Amai
+
+Amai Hub 只在本机提供服务，不需要改它：用 SSH 在 Amai 所在的机器上运行 `amai-mcp`。令牌留在那台机器上，这把密钥只能做这一件事。
+
+1. 在 Amai 里为这台机器单独添加授权，例如 `amai-agent-air`。
+2. 在 Agent 这台机器上：`ssh-keygen -t ed25519 -N "" -f ~/.amai-agent/credentials/amai-ssh`，再用 `ssh-keyscan` 把对方的主机密钥存到 `credentials/amai-known-hosts` 并核对。
+3. 在 Amai 那台机器的 `~/.ssh/authorized_keys` 加一行：
+
+```
+restrict,command="/Applications/Amai.app/Contents/MacOS/amai-mcp --client amai-agent-air" ssh-ed25519 AAAA…
+```
+
+4. `config.toml`：
+
+```toml
+[amai]
+enabled = true
+command = ["/usr/bin/ssh", "-T", "-i", "/Users/USER/.amai-agent/credentials/amai-ssh",
+  "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15",
+  "-o", "UserKnownHostsFile=/Users/USER/.amai-agent/credentials/amai-known-hosts", "USER@<主机>"]
+```
 
 ## Linux
 

@@ -78,7 +78,7 @@ func newRoot(a *app) *cobra.Command {
 	chat := a.chatCommand()
 	root.RunE = chat.RunE
 	root.Flags().AddFlagSet(chat.Flags())
-	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(),
+	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(), a.serviceCommand(),
 		a.setupCommand(), a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
 		&cobra.Command{Use: acpx.RelayCommand, Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
 			return acpx.Relay(args)

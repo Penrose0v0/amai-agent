@@ -7,7 +7,7 @@
 - 所有数据在一个目录里，程序是单个二进制文件。
 - 独立运行。[Amai](docs/amai-integration.md) 是可选的个人记忆来源，不在线也不影响使用。
 
-当前状态：初步可用。哪些经过真实验证、哪些没有，见 [docs/verification.md](docs/verification.md)。
+当前状态：0.1.0 Alpha 准备中。只在 macOS（Apple 芯片）和 Claude Code 上做过完整的真实验证。哪些经过真实验证、哪些没有，见 [docs/verification.md](docs/verification.md)。
 
 ## 安装
 
@@ -16,9 +16,12 @@
 ```sh
 make install          # 构建并安装到 ~/.local/bin
 amai-agent setup      # 安装 ACPX 和 claude、codex 适配器；Pi 用 `setup pi`
-amai-agent login claude   # 已经登录过 Claude Code 就不需要
+amai-agent login claude   # 给它自己的登录；不做也行，那就用这台机器上 Claude Code 的登录
 amai-agent doctor     # 检查安装，不调用模型
+amai-agent service install   # 可选：在后台运行定时任务和接口（macOS）
 ```
+
+升级：`make install && amai-agent setup && amai-agent service install`。卸载：`amai-agent service uninstall`，删除 `~/.local/bin/amai-agent`；数据在 `~/.amai-agent`，删掉之前先备份。详见 [docs/deployment.md](docs/deployment.md)。
 
 `setup` 只写数据目录，不改 Claude Code、Codex 的全局配置。各后端的登录与限制见 [docs/backends.md](docs/backends.md)。
 
@@ -43,7 +46,7 @@ amai-agent run -y "修好测试"       # 允许一切，不询问
 | `/sessions`、`/resume <id>`、`/new` | 管理会话 |
 | 其他，如 `/compact` | 原样交给后端 |
 
-**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。没有终端时（管道、定时任务、HTTP）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。**不要在不可信的仓库里运行**：项目自带的 Claude 设置可以绕过询问。
+**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。没有终端时（管道、定时任务、HTTP）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。项目和你自己的 Claude Code 设置（允许规则、hooks、MCP、插件）在这里都不生效，权限只由 Amai Agent 决定。这是确认，不是沙箱。
 
 **记忆**：Agent 会自己检索和写入；聊天退出时还会从对话里提取值得长期保留的内容（调用一次模型，Ctrl-C 可跳过，`[memory] auto_extract = false` 关闭）。
 
@@ -53,13 +56,12 @@ amai-agent memory add --kind preference "回答尽量简短"
 amai-agent memory search 部署
 ```
 
-**定时任务**：由 `serve` 执行，它要一直运行着（见 [docs/deployment.md](docs/deployment.md)）。
+**定时任务**：由 `serve` 执行，它要一直运行着，用 `service install` 装成后台服务（见 [docs/deployment.md](docs/deployment.md)）。
 
 ```sh
 amai-agent job add news "总结今天的 Go 新闻" -s "30 8 * * 1-5" --allow fetch
 amai-agent job add check "检查构建" -s "every 2h" -C ~/code/app
 amai-agent job run news         # 立即执行一次
-amai-agent serve
 ```
 
 任务默认只能读取。`--allow fetch,edit,execute` 按类别放开，`-y` 全部放开；被拒绝的操作会写在 `job runs` 里。
@@ -68,12 +70,20 @@ amai-agent serve
 
 ```sh
 amai-agent backup create -o agent.tar.gz                # 旧机器
-amai-agent backup restore agent.tar.gz                  # 新机器，然后 setup、login
+amai-agent backup restore agent.tar.gz                  # 新机器，然后 setup、doctor
 amai-agent relocate ~/code/app ~/work/app               # 工作目录换了位置时
 amai-agent job resume news                              # 恢复后任务默认暂停，避免两台机器都执行
 ```
 
-备份**不含登录凭据，也不加密**，其中有全部对话和记忆，请自行妥善保存。
+普通备份**不含登录凭据，也不加密**，其中有全部对话和记忆，请自行妥善保存。
+
+连同登录一起搬到新机器，用加密的备份（先停止服务，会要求输入口令）：
+
+```sh
+amai-agent backup create --with-credentials -o agent.age
+```
+
+它只含 `amai-agent login` 建立的登录，不含你平时的 Claude Code、Codex 登录。Codex 的登录只能在一台机器上用，所以会从旧机器移走。
 
 ## 数据目录
 
@@ -86,8 +96,8 @@ amai-agent job resume news                              # 恢复后任务默认�
 | `skills/` | 技能，`<名称>/SKILL.md` | 是 |
 | `workspace/` | 没有指定目录时的工作目录 | 是 |
 | `state/agent.db` | 会话、消息、定时任务 | 是 |
-| `credentials/` | API 令牌、Amai 令牌 | 否 |
-| `backends/` | ACPX 与执行层的本机状态，可丢弃 | 否 |
+| `credentials/` | API 令牌、Amai 令牌、Claude 令牌 | 只有 Claude 令牌，且只在加密备份里 |
+| `backends/` | ACPX 与执行层的本机状态，可丢弃；`codex/auth.json` 是 Codex 的登录 | 只有 Codex 的登录，且只在加密备份里 |
 | `runtime/` | ACPX、适配器、Node.js，由 `setup` 重建 | 否 |
 | `cache/`、`run/` | 索引、锁，可丢弃 | 否 |
 
