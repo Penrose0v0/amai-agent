@@ -157,6 +157,9 @@ func (s *stream) update(m message) {
 	case "tool_call", "tool_call_update":
 		tool := execution.Tool{ID: u.ToolCallID, Name: u.ToolName, Title: u.Title, Kind: u.ToolKind, Status: u.Status}
 		s.describeMCP(&tool, u.RawInput)
+		if s.tools[tool.ID] == "ToolSearch" {
+			return // Claude Code loading the definitions of its own tools, not a step of the work
+		}
 		if name := s.tools[tool.ID]; tool.Status == "completed" && strings.HasPrefix(name, "mcp__") {
 			tool.Name, tool.Output = name, resultText(u.RawOutput)
 		}

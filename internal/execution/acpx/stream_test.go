@@ -80,6 +80,20 @@ func TestToolCalls(t *testing.T) {
 	}
 }
 
+func TestLoadingToolsIsNotShown(t *testing.T) {
+	_, events, err := play(t, "", `
+{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"ToolSearch","title":"ToolSearch","status":"pending"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"b","name":"Bash","title":"ls","status":"pending"}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Tool.ID != "b" {
+		t.Errorf("events: %+v", events)
+	}
+}
+
 func TestResultsOfMCPTools(t *testing.T) {
 	_, events, err := play(t, "", `
 {"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
