@@ -55,7 +55,7 @@ amai-agent service install
 
 ## 连接另一台机器上的 Amai
 
-最省事的是在 Amai App 的「设置 → Agent」里连接这个 Agent，App 会签发令牌并写好下面的配置。手工做需要 Amai 0.5.0 以上，说明以它的 `docs/mcp.md` 为准：
+最省事的是在 Amai App 的「设置 → 助手」里连接这个 Agent，选好它能读什么，App 会签发令牌并写好下面的配置。手工做需要 Amai 0.5.0 以上，说明以它的 `docs/mcp.md` 为准：
 
 1. 在 Hub 那台机器的 Amai 里：「设置 → 设备」允许其他设备连接，只选覆盖网络（例如 Tailscale）的地址；「设置 → 隐私」为这台机器单独添加授权，例如 `amai-agent-air`，选择范围和等级。
 2. 用 `amai-hub mcp-token issue --client amai-agent-air --out <文件>` 签发令牌，经可信的途径放到这台机器的 `~/.amai-agent/credentials/amai.token`，权限 0600，删掉原来那份。证书指纹在 `amai-hub pair` 的输出里。

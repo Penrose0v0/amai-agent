@@ -50,9 +50,9 @@ token_file = "amai.token"
 
 `make e2e` 里的 `TestAmai` 启动**安装在本机的真实 Amai Hub 程序**，用临时目录和合成数据，经 `amai-mcp` 连接：没有令牌、总开关关闭、没有授权、已授权、等级不够、范围外、Hub 停止、Hub 重启、撤销授权。不接触正在使用的 Amai；没装 Amai 时跳过。`TestAmaiWithClaude` 再加上真实 Claude，只在指定时运行（见 `AGENTS.md`）。
 
-### 对 Amai 的需求记录
+### 对 Amai 记忆工具的建议
 
-没有修改 Amai。目前的接口已经够用，以下是测试中看到、可以考虑的改进：
+测试中看到、可以考虑的改进，都没有做：
 
 | 现象 | 建议 |
 |---|---|
@@ -75,6 +75,14 @@ token_file = "amai.token"
 
 所以 Agent 不再问第二遍：gate 直接放行这些工具。例外是 `deny-all`，它不放行会作用于设备的工具。Agent 自己所在的机器用它自己的工具，照常经过 gate。
 
-## Amai 一键安装（设计，未实现）
+## 由 Amai App 安装
 
-Amai 的 onboarding 只需：放置二进制 → `amai-agent setup` → 注册后台服务 → 写入 `[amai]`。这些步骤都不需要管理员权限，也不需要两边共享代码。
+Amai App 附带一份 `amai-agent`。使用者在引导或设置里选"装在这台 Mac 上"时，App 只用公开的命令和接口，两边不共享代码：
+
+1. 把程序放到 `~/.amai-agent/bin/amai-agent`，运行 `service install`。之后由 launchd 运行，与 App 的进程无关。
+2. 经接口选择执行层，`GET /v1/backends/{name}/setup?login=1` 下载执行层并在浏览器里完成登录。
+3. 使用者选好能读哪些个人记忆后，App 在 Hub 上给 `amai-agent` 授权并签发令牌，经 `PATCH /v1/settings` 写进 `[amai]`。
+
+不需要管理员权限和终端。App 更新后，附带的版本更新时换成新的，不换回旧的。使用者自己装的（不在 `bin/` 里）App 只连接，不更新也不停止。在 App 里移除时停止服务、收回授权，数据目录留在原处。
+
+在另一台机器上时，使用者自己安装并打开 `[server] remote`，App 用一次性的码配对（见 [api.md](api.md)），第 3 步相同，令牌经配对后的 TLS 连接送到。
