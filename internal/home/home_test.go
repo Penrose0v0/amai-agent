@@ -69,3 +69,86 @@ func TestLoadConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestEditConfigKeepsWhatTheUserWrote(t *testing.T) {
+	h := Home{Root: t.TempDir()}
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(h.ConfigFile(), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := func(changes map[string]any) string {
+		t.Helper()
+		if err := h.EditConfig(changes); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(h.ConfigFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write(`# mine
+default_backend = "claude" # for now
+
+[amai]
+enabled = true
+command = [
+  "/bin/amai-hub", # the helper
+  "mcp",
+]
+
+[backends.claude]
+model = "opus"
+`)
+	got := edit(map[string]any{"default_backend": "codex", "amai.command": nil, "amai.url": "https://10.0.0.2:47800/mcp",
+		"backends.claude.model": nil, "server.remote": "0.0.0.0:7718", "permissions": "approve-reads+edit"})
+	want := `# mine
+default_backend = "codex"
+
+permissions = "approve-reads+edit"
+
+[amai]
+url = "https://10.0.0.2:47800/mcp"
+enabled = true
+
+[backends.claude]
+
+[server]
+remote = "0.0.0.0:7718"
+`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	cfg, err := h.LoadConfig()
+	if err != nil || cfg.DefaultBackend != "codex" || cfg.Amai.URL == "" || cfg.Server.Remote != "0.0.0.0:7718" {
+		t.Errorf("%+v %v", cfg, err)
+	}
+
+	// The untouched template, and a file with only a comment.
+	for _, text := range []string{configTemplate, "# nothing here\n", ""} {
+		write(text)
+		if got := edit(map[string]any{"amai.enabled": true, "amai.command": []string{"a", "b"}, "default_backend": "pi"}); !strings.HasPrefix(got, strings.SplitAfter(text, "\n")[0]) {
+			t.Errorf("the beginning is gone:\n%s", got)
+		}
+		if cfg, err := h.LoadConfig(); err != nil || cfg.DefaultBackend != "pi" || len(cfg.Amai.Command) != 2 {
+			t.Errorf("%+v %v", cfg, err)
+		}
+	}
+
+	// What it cannot edit safely, or what would not load, stays as it is.
+	for text, changes := range map[string]map[string]any{
+		"amai = { enabled = false }\n":         {"amai.url": "https://x"},
+		"permissions = \"approve-reads\"\n":    {"permissions": "everything"},
+		"default_backend = \"claude\"\n":       {"no_such_key": 1},
+		"[server]\nlisten = \"127.0.0.1:1\"\n": {"server.listen": "0.0.0.0:1"},
+	} {
+		write(text)
+		err := h.EditConfig(changes)
+		data, _ := os.ReadFile(h.ConfigFile())
+		if err == nil || string(data) != text {
+			t.Errorf("%v on %q: %v\n%s", changes, text, err, data)
+		}
+	}
+}

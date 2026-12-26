@@ -3,6 +3,7 @@ package home
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -73,15 +74,17 @@ type HandoffConfig struct {
 }
 
 type ServerConfig struct {
-	Listen string `toml:"listen"`
+	Listen string `toml:"listen"` // this machine only
+	Remote string `toml:"remote"` // paired clients on other devices, over TLS; empty: off
 }
 
 // AmaiConfig connects the optional Amai personal-memory MCP server.
 type AmaiConfig struct {
-	Enabled   bool     `toml:"enabled"`
-	Command   []string `toml:"command"`    // local: stdio MCP server
-	URL       string   `toml:"url"`        // remote: streamable HTTP MCP endpoint
-	TokenFile string   `toml:"token_file"` // bearer token for url, relative to credentials/
+	Enabled     bool     `toml:"enabled"`
+	Command     []string `toml:"command"`     // local: stdio MCP server
+	URL         string   `toml:"url"`         // remote: streamable HTTP MCP endpoint
+	Fingerprint string   `toml:"fingerprint"` // SHA-256 of the certificate at url, if it is self-signed
+	TokenFile   string   `toml:"token_file"`  // bearer token for url, relative to credentials/
 }
 
 // Duration is a time.Duration written as "30m" in TOML.
@@ -129,12 +132,14 @@ const configTemplate = `# Amai Agent configuration. Commented values are the def
 # extract_model = ""                # empty: haiku for claude, else the backend default
 
 # [server]
-# listen = "127.0.0.1:7717"
+# listen = "127.0.0.1:7717"          # for programs on this machine
+# remote = ""                       # for paired clients on other devices, such as "0.0.0.0:7718"
 
 # [amai]                            # optional personal memory from Amai
 # enabled = false
 # command = ["/Applications/Amai.app/Contents/MacOS/amai-mcp", "--client", "amai-agent"]
 # url = ""                          # or a remote MCP endpoint
+# fingerprint = ""                  # SHA-256 of its certificate, if that is self-signed
 # token_file = "amai.token"         # looked up in credentials/
 `
 
@@ -149,6 +154,11 @@ func (h Home) LoadConfig() (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	return h.parseConfig(data)
+}
+
+func (h Home) parseConfig(data []byte) (Config, error) {
+	cfg := Defaults()
 	meta, err := toml.Decode(string(data), &cfg)
 	if err != nil {
 		return cfg, fmt.Errorf("%s: %w", h.ConfigFile(), err)
@@ -163,8 +173,29 @@ func (h Home) LoadConfig() (Config, error) {
 	if _, _, err := SplitPermissions(cfg.Permissions); err != nil {
 		return cfg, fmt.Errorf("%s: %w", h.ConfigFile(), err)
 	}
+	if err := CheckListen(cfg.Server.Listen); err != nil {
+		return cfg, fmt.Errorf("%s: [server] %w", h.ConfigFile(), err)
+	}
+	if _, _, err := net.SplitHostPort(cfg.Server.Remote); cfg.Server.Remote != "" && err != nil {
+		return cfg, fmt.Errorf("%s: [server] remote: %w", h.ConfigFile(), err)
+	}
 	if cfg.Amai.Enabled && (len(cfg.Amai.Command) == 0) == (cfg.Amai.URL == "") {
 		return cfg, fmt.Errorf("%s: [amai] needs exactly one of command or url", h.ConfigFile())
 	}
+	if cfg.Amai.Fingerprint != "" && !strings.HasPrefix(cfg.Amai.URL, "https://") {
+		return cfg, fmt.Errorf("%s: [amai] fingerprint belongs to a url with https://", h.ConfigFile())
+	}
 	return cfg, nil
+}
+
+// CheckListen refuses to offer the API without encryption to other machines.
+func CheckListen(address string) error {
+	if address == "off" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("listen %q: this is for programs on this machine, such as 127.0.0.1:7717; `remote` is for other devices", address)
 }
