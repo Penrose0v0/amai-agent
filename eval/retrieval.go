@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"amai-agent/internal/home"
-	"amai-agent/internal/memory"
+	"amai-agent/internal/app/home"
+	"amai-agent/internal/execution/state/memory"
 )
 
 //go:embed retrieval.json

@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"amai-agent/internal/cli"
+	"amai-agent/internal/interaction/cli"
 )
 
 // version is set by the release build.

@@ -19,8 +19,8 @@ import (
 	"sync"
 	"syscall"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 // gate decides the permission requests of one turn. It lives in the process

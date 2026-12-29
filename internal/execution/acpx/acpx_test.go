@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 func TestClaudeProgram(t *testing.T) {

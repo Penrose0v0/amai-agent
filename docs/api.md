@@ -24,7 +24,7 @@
 4. `POST /v1/pair/{id}`：`{"proof":"<base64>"}` → 200 `{"client","proof"}`。客户端核对返回的证明后保存指纹和令牌。
    码不对：403，`attempts_left` 是剩余次数；请求已结束：410。
 
-算法与 Amai 的设备配对相同（`amai-pair-v1`），用同一份测试向量 `internal/server/testdata/pairing-proofs.json`：
+算法与 Amai 的设备配对相同（`amai-pair-v1`），用同一份测试向量 `internal/interaction/server/testdata/pairing-proofs.json`：
 
 ```
 transcript = SHA-256( 逐个接上 4 字节大端长度 + 内容：

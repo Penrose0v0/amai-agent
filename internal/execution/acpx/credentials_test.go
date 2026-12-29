@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 func TestOwnLogins(t *testing.T) {

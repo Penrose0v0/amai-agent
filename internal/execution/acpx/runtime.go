@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 // Exact dependency versions, installed with `npm ci`.

@@ -25,8 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 // MCPServer is a stdio tool server offered to the agent.

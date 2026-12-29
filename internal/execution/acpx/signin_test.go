@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 // Stand-ins that print what the real programs print, as observed with Claude

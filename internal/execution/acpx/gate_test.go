@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/home"
 )
 
 // request builds what Claude Code's adapter sends; the shape was recorded from it.
