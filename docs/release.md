@@ -49,6 +49,7 @@ Claude Code 和 Codex 用同一套工具、技能和审批，可以在一段对�
 - 换一种说法或语言时，记忆检索通常找不到（[benchmark.md](benchmark.md)）。
 - 从 Amai App 里完成一次真实的登录没有验证过，命令行的登录验证过。
 - 程序没有 Apple 签名和公证。
+- 命令读到桌面、文稿、下载文件夹时，macOS 在运行 Agent 的机器上弹窗，回答之前命令停着，见 [deployment.md](deployment.md#macos)。
 - FileVault 开启时，整机重启后要有人解锁并登录，服务才会启动。
 - 没有做过多日的连续运行；真实的休眠唤醒、换网络、整机重启没有测过，只有模拟。
 
