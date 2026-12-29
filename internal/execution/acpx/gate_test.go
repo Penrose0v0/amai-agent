@@ -16,6 +16,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 // request builds what Claude Code's adapter sends; the shape was recorded from it.
@@ -32,10 +33,18 @@ func bash(command string) permissionRequest {
 	return request("Bash", command, "execute", map[string]any{"command": command})
 }
 
+func codexTool() permissionRequest {
+	var r permissionRequest
+	if err := json.Unmarshal([]byte(`{"toolCall":{"toolCallId":"call_0","kind":"execute","status":"pending"},"_meta":{"is_mcp_tool_approval":true}}`), &r); err != nil {
+		panic(err)
+	}
+	return r
+}
+
 func testGate(t *testing.T, permissions string, approve func(context.Context, execution.Permission) bool) (*gate, *[]string) {
 	t.Helper()
-	l := &Layer{Home: home.Home{Root: t.TempDir()}, Servers: func(execution.Session) []MCPServer {
-		return []MCPServer{{Name: "amai-agent", Tools: []string{"memory_write"}}}
+	l := &Layer{Home: home.Home{Root: t.TempDir()}, Servers: func(execution.Session) []mcp.Server {
+		return []mcp.Server{{Name: "amai-agent", Approve: []string{"memory_write"}}, {Name: "mail", Approve: []string{"search"}}}
 	}}
 	if err := os.MkdirAll(l.Home.SkillsDir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -92,6 +101,11 @@ func TestGateWithoutAnyoneToAsk(t *testing.T) {
 			return request("Edit", "Edit a", "edit", nil, filepath.Join(g.workspace, "a"))
 		}, true},
 		{"approve-reads+edit", "command", func(*gate) permissionRequest { return bash("ls") }, false},
+		// Codex names no tool and calls it a command.
+		{"approve-reads+execute", "some MCP tool", func(*gate) permissionRequest { return codexTool() }, false},
+		{"approve-all", "some MCP tool", func(*gate) permissionRequest { return codexTool() }, true},
+		// It asks by itself, with what it was really called with.
+		{"approve-reads", "tool of a server of ours", func(*gate) permissionRequest { return request("mcp__mail__send", "x", "other", nil) }, true},
 		{"approve-all", "command", func(*gate) permissionRequest { return bash("ls") }, true},
 		{"deny-all", "read inside", func(g *gate) permissionRequest {
 			return request("Read", "Read a", "read", nil, filepath.Join(g.workspace, "a"))
@@ -145,6 +159,55 @@ func TestGateAsks(t *testing.T) {
 	g.mode, asked = home.DenyAll, nil
 	if g.decide(t.Context(), bash("yes")) || len(asked) > 0 {
 		t.Error("asked in spite of deny-all")
+	}
+}
+
+// Decisions on tools depend on what the server was called with, and not on what
+// a backend or the server says about it.
+func TestGateDecidesOnToolCalls(t *testing.T) {
+	send := toolCall{Server: "mail", Name: "send", Arguments: json.RawMessage(`{"to":"bo","n":12345678901234567890}`)}
+	search := toolCall{Server: "mail", Name: "search"}
+	for _, c := range []struct {
+		permissions string
+		call        toolCall
+		want        bool
+	}{
+		{"approve-reads", search, true},
+		{"approve-reads", toolCall{Server: "mail2", Name: "search"}, false},
+		{"approve-reads", send, false},
+		{"approve-reads+execute+fetch", send, false},
+		{"approve-all", send, true},
+		{"deny-all", send, false},
+	} {
+		g, refused := testGate(t, c.permissions, nil)
+		if got := g.decideTool(t.Context(), c.call); got != c.want || len(*refused) == 1 == c.want {
+			t.Errorf("%s: %s: allowed %v, refusals %q", c.permissions, c.call.Name, got, *refused)
+		}
+	}
+
+	var asked execution.Permission
+	g, _ := testGate(t, "approve-reads", func(_ context.Context, p execution.Permission) bool { asked = p; return true })
+	dir, err := os.MkdirTemp("/tmp", "amai-gate-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s.sock")
+	t.Setenv(gateVar, path)
+	if AskTool(t.Context(), send.Server, send.Name, send.Arguments) {
+		t.Error("allowed while no turn is running")
+	}
+	stop, err := g.listen(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	want := execution.Permission{Title: "mcp__mail__send", Detail: "n: 12345678901234567890\nto: bo", Kind: "other", Grant: "using mcp__mail__send"}
+	if !AskTool(t.Context(), send.Server, send.Name, send.Arguments) || asked != want {
+		t.Errorf("asked %+v", asked)
+	}
+	if asked = (execution.Permission{}); g.decide(t.Context(), codexTool()) || asked.Title != "" {
+		t.Error("the user was asked about a tool without a name")
 	}
 }
 

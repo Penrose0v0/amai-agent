@@ -4,11 +4,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
-	"slices"
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
@@ -30,14 +30,10 @@ type App struct {
 // them under these names.
 const (
 	RelayCommand = acpx.RelayCommand // see Relay
-	ToolsCommand = "mcp"             // see ServeTools
 )
 
-// Environment of ToolsCommand: which conversation the tools are for.
-const (
-	sessionVar = "AMAI_AGENT_SESSION"
-	scopeVar   = "AMAI_AGENT_SCOPE"
-)
+// ToolsCommand and then the name of a server: see ServeTools.
+var ToolsCommand = []string{"mcp", "serve"}
 
 // Installable are the backends that Setup knows.
 var Installable = acpx.Backends
@@ -70,7 +66,8 @@ func Open(version, dir string) (*App, error) {
 	if err != nil {
 		return nil, errors.Join(err, st.Close())
 	}
-	layer := &acpx.Layer{Home: h, Config: cfg, Self: self, Servers: func(s execution.Session) []acpx.MCPServer { return servers(h, cfg, self, s) }}
+	serve := append([]string{self, "--home", h.Root}, ToolsCommand...)
+	layer := &acpx.Layer{Home: h, Config: cfg, Self: self, Servers: func(s execution.Session) []mcp.Server { return mcp.Servers(cfg, serve, s) }}
 	return &App{version: version, Backends: layer,
 		Agent: &orchestration.Agent{Home: h, Config: cfg, Store: st, Memory: mem, Layer: layer}}, nil
 }
@@ -86,38 +83,19 @@ func (a *App) Setup(ctx context.Context, backends []string, log io.Writer) error
 	return acpx.Setup(ctx, a.Home, backends, log)
 }
 
-// servers are the tool servers a session gets.
-func servers(h home.Home, cfg home.Config, self string, s execution.Session) []acpx.MCPServer {
-	list := []acpx.MCPServer{{
-		Name:    mcp.MemoryName,
-		Command: []string{self, "--home", h.Root, ToolsCommand},
-		Env:     map[string]string{sessionVar: s.Tag, scopeVar: s.Scope},
-		Tools:   mcp.MemoryTools,
-	}}
-	if cfg.Amai.Enabled {
-		tools := mcp.AmaiTools
-		if mode, _, _ := home.SplitPermissions(s.Permissions); mode != home.DenyAll { // invalid ones are refused later
-			tools = slices.Concat(tools, mcp.AmaiDeviceTools)
-		}
-		list = append(list, acpx.MCPServer{Name: mcp.AmaiName, Command: []string{self, "--home", h.Root, ToolsCommand, "--amai"}, Tools: tools})
-	}
-	return list
-}
-
-// ServeTools serves the agent's memory to a backend over MCP on standard input
-// and output, or what Amai offers.
-func (a *App) ServeTools(ctx context.Context, amai bool) error {
-	if amai {
-		up, err := mcp.Configured(a.Home, a.Config.Amai)
+// ServeTools serves the tools of one server to a backend over MCP on standard
+// input and output.
+func (a *App) ServeTools(ctx context.Context, name string) error {
+	if name != mcp.MemoryName {
+		up, err := mcp.Find(a.Home, a.Config, name)
 		if err != nil {
 			return err
 		}
-		if up == nil {
-			return errors.New("the Amai integration is off")
-		}
-		return up.Proxy(ctx)
+		return up.Proxy(ctx, func(ctx context.Context, tool string, arguments json.RawMessage) bool {
+			return acpx.AskTool(ctx, name, tool, arguments)
+		})
 	}
-	scope := os.Getenv(scopeVar)
+	scope := os.Getenv(mcp.ScopeVar)
 	if scope == "" { // started by a backend that does not pass our environment on
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -125,6 +103,6 @@ func (a *App) ServeTools(ctx context.Context, amai bool) error {
 		}
 		scope = a.Scope(cwd)
 	}
-	srv := &mcp.MemoryServer{Memory: a.Memory, Store: a.Store, Scope: scope, Session: os.Getenv(sessionVar)}
+	srv := &mcp.MemoryServer{Memory: a.Memory, Store: a.Store, Scope: scope, Session: os.Getenv(mcp.SessionVar)}
 	return srv.Run(ctx, a.version)
 }

@@ -8,6 +8,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 func TestClaudeProgram(t *testing.T) {
@@ -52,7 +53,7 @@ func TestPromptOutlastsAnExitingProcess(t *testing.T) {
 	h := home.Home{Root: t.TempDir()}
 	cfg := home.Defaults()
 	cfg.Backends = map[string]home.BackendConfig{"one": {Argv: []string{"unused"}}}
-	l := &Layer{Home: h, Config: cfg, Self: "unused", Servers: func(execution.Session) []MCPServer { return nil }}
+	l := &Layer{Home: h, Config: cfg, Self: "unused", Servers: func(execution.Session) []mcp.Server { return nil }}
 	acpx := `echo >>"$HOME/calls"
 case "$*" in
 *"sessions ensure"*) echo '{"action":"session_ensured","created":false}' ;;

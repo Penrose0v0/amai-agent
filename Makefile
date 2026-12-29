@@ -23,7 +23,7 @@ test:
 # Real ACPX, mock agent: no account or model needed.
 e2e: build
 	./bin/amai-agent --home $(E2E_HOME) setup none
-	AMAI_E2E_RUNTIME=$(E2E_HOME)/runtime go test -count=1 -parallel 6 ./e2e
+	AMAI_E2E_RUNTIME=$(E2E_HOME)/runtime go test -count=1 -parallel 12 ./e2e
 
 release:
 	for p in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do \

@@ -60,6 +60,18 @@ func TestLoadConfig(t *testing.T) {
 		"turn_timeout = \"-3s\"":         "must be positive",
 		"[amai]\nenabled = true":         "exactly one",
 		"[memory]\nrecall_limit = \"x\"": "recall_limit",
+
+		"[mcp.x]\ncomand = [\"x\"]":                                                "unknown keys",
+		"[mcp.x]\napprove = [\"y\"]":                                               "exactly one",
+		"[mcp.x]\ncommand = [\"x\"]\nurl = \"https://x\"":                          "exactly one",
+		"[mcp.my__server]\ncommand = [\"x\"]":                                      "hyphens",
+		"[mcp.amai]\ncommand = [\"x\"]":                                            "taken",
+		"[mcp.x]\nurl = \"ftp://x\"":                                               "https://",
+		"[mcp.x]\nurl = \"https://me:pw@x\"":                                       "password",
+		"[mcp.x]\nurl = \"http://x.example\"\ntoken_file = \"t\"":                  "only sent over https",
+		"[mcp.x]\nurl = \"https://x\"\nenv = { A = \"b\" }":                        "env belongs",
+		"[mcp.x]\ncommand = [\"x\"]\ntoken_file = \"t\"":                           "token_file belongs",
+		"[mcp.x]\ncommand = [\"x\"]\nenv = { A = \"b\" }\nsecrets = { A = \"c\" }": "both",
 	} {
 		if err := os.WriteFile(h.ConfigFile(), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -67,6 +79,13 @@ func TestLoadConfig(t *testing.T) {
 		if _, err := h.LoadConfig(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want %q", body, err, want)
 		}
+	}
+	good := "[mcp.a-1]\ncommand = [\"x\"]\nenv = { A = \"b\" }\nsecrets = { B = \"c\" }\n[mcp.b]\nurl = \"http://localhost:1/mcp\"\ntoken_file = \"t\"\napprove = [\"y\"]"
+	if err := os.WriteFile(h.ConfigFile(), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := h.LoadConfig(); err != nil || len(cfg.MCP) != 2 {
+		t.Errorf("%+v, %v", cfg.MCP, err)
 	}
 }
 

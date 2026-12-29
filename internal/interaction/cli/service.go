@@ -449,15 +449,21 @@ func (a *app) doctorCommand() *cobra.Command {
 				report("workspace", err, "")
 			}
 		}
-		if up, err := mcp.Configured(a.Home, a.Config.Amai); err != nil {
-			report("amai", err, "")
-		} else if up != nil {
-			tools, err := up.Probe(c.Context())
-			if err != nil {
+		if a.Config.Amai.Enabled {
+			if up, err := mcp.Find(a.Home, a.Config, mcp.AmaiName); err != nil {
+				report("amai", err, "")
+			} else if tools, err := up.Probe(c.Context()); err != nil {
 				fmt.Fprintf(w, "- %-10s offline, the agent works without it: %v\n", "amai", err)
 			} else {
 				report("amai", nil, strings.Join(tools, ", "))
 			}
+		}
+		for _, s := range mcp.Check(c.Context(), a.Home, a.Config) {
+			err := s.Err
+			if unknown := s.Unknown(); err == nil && len(unknown) > 0 {
+				err = fmt.Errorf("approve names tools that do not exist: %s", strings.Join(unknown, ", "))
+			}
+			report("mcp "+s.Name, err, strings.Join(s.Tools, ", "))
 		}
 		if problems > 0 {
 			return fmt.Errorf("%d problems found", problems)

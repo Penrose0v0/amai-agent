@@ -3,6 +3,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
@@ -157,7 +158,9 @@ func (c *stream) say(format string, args ...any) {
 
 func (c *stream) next() (e event) {
 	c.t.Helper()
-	if err := wsjson.Read(c.t.Context(), c.conn, &e); err != nil {
+	ctx, cancel := context.WithTimeout(c.t.Context(), time.Minute)
+	defer cancel()
+	if err := wsjson.Read(ctx, c.conn, &e); err != nil {
 		c.t.Fatal(err)
 	}
 	return e
@@ -166,9 +169,17 @@ func (c *stream) next() (e event) {
 // until returns what happens up to an event of this type, in short form.
 func (c *stream) until(kind string) (last event, seen string) {
 	c.t.Helper()
+	return c.untilIn("", kind)
+}
+
+// untilIn does the same for one session of several.
+func (c *stream) untilIn(session, kind string) (last event, seen string) {
+	c.t.Helper()
 	var all []string
 	for {
-		last = c.next()
+		if last = c.next(); session != "" && last.Session != session {
+			continue
+		}
 		all = append(all, strings.TrimRight(last.Type+":"+last.Text+last.Tool.Status+last.Approval.Answer+last.Message.Text+last.Error.Code, ":"))
 		if last.Type == kind {
 			return last, strings.Join(all, " ")

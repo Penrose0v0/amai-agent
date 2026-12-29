@@ -1,6 +1,7 @@
 package acpx
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,6 +22,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 // gate decides the permission requests of one turn. It lives in the process
@@ -29,7 +31,8 @@ type gate struct {
 	turn      string // marks this turn's prompt, see turnKey
 	mode      string
 	kinds     []string // actions allowed on top of the mode
-	tools     []string // full names of tools that need no approval
+	servers   []string // name prefixes of the tools that ask by themselves, see AskTool
+	tools     []string // full names of those that need no approval
 	workspace string
 	readable  []string // directories that may be read without asking
 
@@ -40,7 +43,8 @@ type gate struct {
 
 // permissionRequest is the part of ACP's session/request_permission we use.
 type permissionRequest struct {
-	Turn     string `json:"turn"` // not a request: the relay asks if this turn runs here, and wants to notice its end
+	Turn     string    `json:"turn"` // not a request: the relay asks if this turn runs here, and wants to notice its end
+	Tool     *toolCall `json:"tool"` // from one of our tool servers and not from an agent
 	ToolCall struct {
 		Name      string         `json:"name"`
 		Title     string         `json:"title"`
@@ -48,6 +52,16 @@ type permissionRequest struct {
 		RawInput  map[string]any `json:"rawInput"`
 		Locations []location     `json:"locations"`
 	} `json:"toolCall"`
+	Meta struct {
+		MCP bool `json:"is_mcp_tool_approval"` // from Codex, which does not say which tool it is about
+	} `json:"_meta"`
+}
+
+// toolCall is what a tool server was asked to do.
+type toolCall struct {
+	Server    string          `json:"server"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
 type location struct {
@@ -62,8 +76,9 @@ func (l *Layer) newGate(s execution.Session, approve func(context.Context, execu
 	g := &gate{turn: rand.Text(), mode: mode, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir()},
 		mu: mu, approve: approve, emit: emit}
 	for _, srv := range l.Servers(s) {
-		for _, tool := range srv.Tools {
-			g.tools = append(g.tools, "mcp__"+srv.Name+"__"+tool)
+		g.servers = append(g.servers, mcp.Tool(srv.Name, ""))
+		for _, tool := range srv.Approve {
+			g.tools = append(g.tools, mcp.Tool(srv.Name, tool))
 		}
 	}
 	return g, nil
@@ -140,7 +155,13 @@ func (g *gate) serve(ctx context.Context, conn net.Conn) {
 		}
 		return
 	}
-	_ = json.NewEncoder(conn).Encode(g.decide(ctx, req)) // a relay that is gone has already refused
+	allowed := false
+	if req.Tool != nil {
+		allowed = g.decideTool(ctx, *req.Tool)
+	} else {
+		allowed = g.decide(ctx, req)
+	}
+	_ = json.NewEncoder(conn).Encode(allowed) // whoever is gone has already refused
 }
 
 func (g *gate) decide(ctx context.Context, req permissionRequest) bool {
@@ -148,12 +169,33 @@ func (g *gate) decide(ctx context.Context, req permissionRequest) bool {
 		return true
 	}
 	p := g.describe(req)
+	return g.ask(ctx, p, !req.Meta.MCP)
+}
+
+// decideTool decides on a call as the tool server received it. Neither the
+// kinds a job allows nor a hint of the server cover it: what a tool does is only
+// known to whoever configured it.
+func (g *gate) decideTool(ctx context.Context, c toolCall) bool {
+	name := mcp.Tool(c.Server, c.Name)
+	if g.mode == home.ApproveAll || slices.Contains(g.tools, name) {
+		return true
+	}
+	var req permissionRequest
+	req.ToolCall.Name, req.ToolCall.Title, req.ToolCall.Kind = name, name, "other"
+	dec := json.NewDecoder(bytes.NewReader(c.Arguments))
+	dec.UseNumber()
+	known := dec.Decode(&req.ToolCall.RawInput) == nil
+	return g.ask(ctx, g.describe(req), known)
+}
+
+// ask puts an action to the user if they can be asked.
+func (g *gate) ask(ctx context.Context, p execution.Permission, possible bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if ctx.Err() != nil {
 		return false
 	}
-	if g.mode == home.ApproveReads && g.approve != nil && g.approve(ctx, p) && ctx.Err() == nil {
+	if possible && g.mode == home.ApproveReads && g.approve != nil && g.approve(ctx, p) && ctx.Err() == nil {
 		return true // an answer that comes after the question was withdrawn does not count
 	}
 	g.emit(execution.Event{Type: execution.EventDenied, Text: p.Title})
@@ -164,8 +206,11 @@ func (g *gate) decide(ctx context.Context, req permissionRequest) bool {
 // on fields the model does not control: a shell command's title is its text.
 func (g *gate) allowed(req permissionRequest) bool {
 	call := req.ToolCall
-	if call.Kind != "execute" && slices.Contains(g.tools, call.Name) {
+	if call.Kind != "execute" && slices.ContainsFunc(g.servers, func(prefix string) bool { return strings.HasPrefix(call.Name, prefix) }) {
 		return true
+	}
+	if req.Meta.MCP {
+		return g.mode == home.ApproveAll
 	}
 	switch g.mode {
 	case home.ApproveAll:
@@ -214,6 +259,9 @@ func (g *gate) describe(req permissionRequest) execution.Permission {
 	if p.Title == "" {
 		p.Title = call.Name
 	}
+	if req.Meta.MCP {
+		p.Title = "a tool of an MCP server that is not from here"
+	}
 	text := func(key string) string { v, _ := call.RawInput[key].(string); return v }
 
 	var detail strings.Builder
@@ -257,4 +305,24 @@ func hidden(req permissionRequest, workspace string) bool {
 		rel, err := filepath.Rel(resolve(workspace), resolve(l.Path))
 		return err != nil || strings.HasPrefix(rel, ".") || strings.Contains(rel, "/.")
 	})
+}
+
+// AskTool asks the gate of the running turn if one of our tool servers may do
+// what a backend wants from it. Without a gate nobody can approve anything.
+func AskTool(ctx context.Context, server, tool string, arguments json.RawMessage) bool {
+	return askGate(ctx, os.Getenv(gateVar), map[string]any{"tool": toolCall{Server: server, Name: tool, Arguments: arguments}})
+}
+
+func askGate(ctx context.Context, path string, question any) bool {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	if json.NewEncoder(conn).Encode(question) != nil {
+		return false
+	}
+	var allowed bool
+	return json.NewDecoder(conn).Decode(&allowed) == nil && allowed
 }

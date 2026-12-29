@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 // Backends that this package can install itself.
@@ -22,7 +23,7 @@ type adapter interface {
 	launch(l *Layer, a *agent) error
 	// session returns the environment that ACPX hands on from us to the agent,
 	// and writes the files that the backend reads. Without tools servers is nil.
-	session(l *Layer, s execution.Session, servers []MCPServer) ([]string, error)
+	session(l *Layer, s execution.Session, servers []mcp.Server) ([]string, error)
 	// opening changes a message that opens a session on its way to the agent.
 	opening(line []byte) []byte
 	// program lists where the backend's own command line may be.
@@ -61,12 +62,12 @@ func adapterFor(backend string) adapter {
 // configuration. The others only say what is different.
 type plain struct{}
 
-func (plain) launch(*Layer, *agent) error                                      { return nil }
-func (plain) session(*Layer, execution.Session, []MCPServer) ([]string, error) { return nil, nil }
-func (plain) opening(line []byte) []byte                                       { return line }
-func (plain) program(*Layer) []string                                          { return nil }
-func (plain) login() login                                                     { return login{} }
-func (plain) smallModel() string                                               { return "" }
+func (plain) launch(*Layer, *agent) error                                       { return nil }
+func (plain) session(*Layer, execution.Session, []mcp.Server) ([]string, error) { return nil, nil }
+func (plain) opening(line []byte) []byte                                        { return line }
+func (plain) program(*Layer) []string                                           { return nil }
+func (plain) login() login                                                      { return login{} }
+func (plain) smallModel() string                                                { return "" }
 
 type agent struct {
 	Argv []string          `json:"argv"`

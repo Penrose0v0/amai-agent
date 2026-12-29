@@ -6,7 +6,8 @@
 //
 //	SEEN <word>          answers yes or no: did this session ever receive <word>?
 //	CALL <tool> <json>   asks permission, then calls the amai-agent MCP tool,
-//	                     or with <server>/<tool> another server's
+//	                     or with <server>/<tool> another server's. Started as
+//	                     "two" it does not ask, like Codex as we configure it
 //	EDIT [path]          asks permission to edit a file, reports the decision
 //	READ <path>          asks permission to read a file, reports the decision
 //	RUN <command>        asks permission to run a command, reports the decision
@@ -15,7 +16,8 @@
 //	anything else        is echoed
 //
 // A memory extraction prompt is answered with one memory per "REMEMBER <text>".
-// Started as "two", it is an agent that does not take images.
+// Started as "two", it is an agent that does not take images. Started as "mcp",
+// it is no agent but an MCP server with tools that say what they were given.
 package main
 
 import (
@@ -74,6 +76,13 @@ type server struct {
 }
 
 func main() {
+	if slices.Contains(os.Args, "mcp") {
+		if err := serveTools(); err != nil {
+			fmt.Fprintln(os.Stderr, "mock-acp:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	dir := os.Getenv("MOCK_ACP_DIR")
 	if dir == "" {
 		fmt.Fprintln(os.Stderr, "mock-acp: set MOCK_ACP_DIR to a directory for its sessions")
@@ -272,7 +281,10 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 		}
 		tool, name = name, "mcp__"+srv+"__"+name
 		what := toolCall{Name: name, Title: name, Kind: "other"}
-		if !s.ask(id, &what) {
+		if slices.Contains(os.Args, "two") {
+			what.ID = rand.Text()
+			s.update(id, map[string]any{"sessionUpdate": "tool_call", "toolCallId": what.ID, "title": name, "kind": what.Kind, "status": "in_progress"})
+		} else if !s.ask(id, &what) {
 			s.finish(id, what, false, "")
 			return "tool refused"
 		}
@@ -359,4 +371,26 @@ func call(ctx context.Context, sess *session, server, tool string, args json.Raw
 		return out.String(), nil
 	}
 	return "", fmt.Errorf("no MCP server %q was offered", server)
+}
+
+// serveTools is an MCP server for tests. environment names the variables that it
+// was started with; the other tools answer with their arguments.
+func serveTools() error {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "mock", Version: "1"}, nil)
+	for _, name := range []string{"look", "change", "environment"} {
+		srv.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: name != "change"}},
+			func(_ context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				text := name + " " + string(r.Params.Arguments)
+				if name == "environment" {
+					var names []string
+					for _, kv := range os.Environ() {
+						key, _, _ := strings.Cut(kv, "=")
+						names = append(names, key)
+					}
+					text = strings.Join(names, " ")
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+			})
+	}
+	return srv.Run(context.Background(), &mcp.StdioTransport{})
 }

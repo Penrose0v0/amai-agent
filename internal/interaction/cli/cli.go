@@ -24,6 +24,7 @@ import (
 	core "amai-agent/internal/app"
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 	"amai-agent/internal/execution/state/memory"
 	"amai-agent/internal/execution/state/store"
 	"amai-agent/internal/orchestration"
@@ -489,15 +490,36 @@ func (a *app) relocateCommand() *cobra.Command {
 }
 
 func (a *app) mcpCommand() *cobra.Command {
-	var amai bool
-	c := &cobra.Command{
-		Use:    core.ToolsCommand,
-		Short:  "Serve the agent's memory over MCP on standard input and output",
-		Hidden: true,
-		Args:   cobra.NoArgs,
-		RunE:   a.with(func(c *cobra.Command, _ []string) error { return a.ServeTools(c.Context(), amai) }),
-	}
-	c.Flags().BoolVar(&amai, "amai", false, "serve Amai's tools instead, or none while it is offline")
+	c := &cobra.Command{Use: core.ToolsCommand[0], Short: "Show the tool servers that every backend gets",
+		Long: "Show the tool servers that every backend gets. They are configured under [mcp.<name>] in config.toml."}
+	c.AddCommand(
+		&cobra.Command{Use: "list", Short: "Connect to the configured servers and list their tools", Args: cobra.NoArgs, RunE: a.with(func(c *cobra.Command, _ []string) error {
+			out := c.OutOrStdout()
+			list := mcp.Check(c.Context(), a.Home, a.Config)
+			if len(list) == 0 {
+				fmt.Fprintf(out, "none; add [mcp.<name>] to %s\n", a.Home.ConfigFile())
+			}
+			for _, s := range list {
+				fmt.Fprintf(out, "%s  %s\n", s.Name, s.Target)
+				if s.Err != nil {
+					fmt.Fprintf(out, "  ✗ %v\n", s.Err)
+					continue
+				}
+				for _, tool := range s.Tools {
+					how := "asks"
+					if slices.Contains(s.Approve, tool) {
+						how = "approved"
+					}
+					fmt.Fprintf(out, "  %s (%s)\n", tool, how)
+				}
+				for _, tool := range s.Unknown() {
+					fmt.Fprintf(out, "  ✗ approve: there is no tool %q\n", tool)
+				}
+			}
+			return nil
+		})},
+		&cobra.Command{Use: core.ToolsCommand[1] + " <name>", Short: "Serve a server's tools to a backend on standard input and output", Hidden: true, Args: cobra.ExactArgs(1),
+			RunE: a.with(func(c *cobra.Command, args []string) error { return a.ServeTools(c.Context(), args[0]) })})
 	return c
 }
 

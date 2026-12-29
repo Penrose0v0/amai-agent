@@ -244,7 +244,7 @@ func (r *relay) decide(m rpcLine) {
 	r.open[id] = cancel
 	r.mu.Unlock()
 	r.wg.Go(func() {
-		allowed := r.ask(ctx, m.Params)
+		allowed := askGate(ctx, r.gate, m.Params)
 		withdrawn := ctx.Err() != nil
 		r.mu.Lock()
 		delete(r.open, id)
@@ -257,21 +257,6 @@ func (r *relay) decide(m rpcLine) {
 		}
 		_ = r.agent.send(append(answer, '\n')) // if the agent is gone, so is its question
 	})
-}
-
-// ask takes a request to the gate. Without one nobody can approve anything.
-func (r *relay) ask(ctx context.Context, params json.RawMessage) bool {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", r.gate)
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
-	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	if json.NewEncoder(conn).Encode(params) != nil {
-		return false
-	}
-	var allowed bool
-	return json.NewDecoder(conn).Decode(&allowed) == nil && allowed
 }
 
 // outcome picks one of the options the agent offered. It never picks a lasting

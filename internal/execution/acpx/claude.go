@@ -12,6 +12,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 // ClaudeToken is the login of this data root, as a path below it, separate from
@@ -32,7 +33,7 @@ func (claude) launch(l *Layer, a *agent) error {
 	return err
 }
 
-func (claude) session(l *Layer, _ execution.Session, _ []MCPServer) ([]string, error) {
+func (claude) session(l *Layer, _ execution.Session, _ []mcp.Server) ([]string, error) {
 	token, err := claudeToken(l.Home)
 	if err != nil || token == "" {
 		return nil, err

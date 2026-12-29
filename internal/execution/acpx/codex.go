@@ -7,6 +7,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 // CodexLogin is the login of this data root, as a path below it, separate from
@@ -26,7 +27,7 @@ func (codex) launch(l *Layer, a *agent) error {
 	return l.script(a, "codex", "@agentclientprotocol", "codex-acp", "dist", "index.js")
 }
 
-func (codex) session(l *Layer, s execution.Session, servers []MCPServer) ([]string, error) {
+func (codex) session(l *Layer, s execution.Session, servers []mcp.Server) ([]string, error) {
 	if err := writeCodexConfig(l.Home); err != nil {
 		return nil, err
 	}
@@ -59,17 +60,15 @@ func writeCodexConfig(h home.Home) error {
 	return home.WriteFile(path, []byte("cli_auth_credentials_store = \"file\"\n"), 0o600)
 }
 
-// codexConfig turns Codex's own memory off and approves our tools, whose
-// approval requests carry no tool name that could be matched. The adapter would
-// trust a workspace it does not know, and so the project's own Codex settings.
-func codexConfig(workspace string, servers []MCPServer) string {
+// codexConfig turns Codex's own memory off and lets it call our tools without
+// asking: it would not say which tool it is about, and the tools ask themselves.
+// The adapter would trust a workspace it does not know, and so the project's own
+// Codex settings.
+func codexConfig(workspace string, servers []mcp.Server) string {
 	settings := map[string]any{}
 	for _, s := range servers {
-		tools := map[string]any{}
-		for _, tool := range s.Tools {
-			tools[tool] = map[string]string{"approval_mode": "approve"}
-		}
-		settings[s.Name] = map[string]any{"tools": tools, "tool_timeout_sec": toolTimeout.Seconds()}
+		settings[s.Name] = map[string]any{"default_tools_approval_mode": "approve",
+			"startup_timeout_sec": startTimeout.Seconds(), "tool_timeout_sec": toolTimeout.Seconds()}
 	}
 	cfg := map[string]any{
 		"features": map[string]bool{"memories": false},

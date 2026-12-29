@@ -27,22 +27,15 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
-
-// MCPServer is a stdio tool server offered to the agent.
-type MCPServer struct {
-	Name    string
-	Command []string
-	Env     map[string]string
-	Tools   []string // tools approved without asking
-}
 
 // Layer runs turns through ACPX.
 type Layer struct {
 	Home    home.Home
 	Config  home.Config
 	Self    string // this program, to be started as the relay
-	Servers func(execution.Session) []MCPServer
+	Servers func(execution.Session) []mcp.Server
 }
 
 var _ execution.Layer = (*Layer)(nil)
@@ -59,6 +52,10 @@ func (l *Layer) acpxHome(backend string, withTools bool) string {
 // toolTimeout is how long a tool may take. Some wait until the user approves
 // what they are asked to do on another device, and then for a command there.
 const toolTimeout = 15 * time.Minute
+
+// startTimeout is how long a tool server may take to start. Ours answer sooner,
+// whatever stands behind them.
+const startTimeout = 30 * time.Second
 
 // Available reports whether a backend can be started on this machine.
 func (l *Layer) Available(backend string) error {
@@ -77,9 +74,17 @@ func (l *Layer) prepare(s execution.Session, withTools bool) (args, env []string
 	if err := l.Available(s.Backend); err != nil {
 		return nil, nil, err
 	}
-	var servers []MCPServer
+	var servers []mcp.Server
 	if withTools {
 		servers = l.Servers(s)
+		for i := range servers { // they ask our gate before they do anything
+			env := maps.Clone(servers[i].Env)
+			if env == nil {
+				env = map[string]string{}
+			}
+			env[gateVar] = l.gatePath(s)
+			servers[i].Env = env
+		}
 	}
 	a, err := l.agentFor(s.Backend)
 	if err != nil {
@@ -119,7 +124,7 @@ func (l *Layer) prepare(s execution.Session, withTools bool) (args, env []string
 	return append(args, "--mcp-config", mcpFile, "--"+mode, s.Backend), env, nil
 }
 
-func acpServers(servers []MCPServer) []map[string]any {
+func acpServers(servers []mcp.Server) []map[string]any {
 	pairs := func(m map[string]string) []map[string]string {
 		out := []map[string]string{}
 		for _, k := range slices.Sorted(maps.Keys(m)) {

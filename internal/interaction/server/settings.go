@@ -138,17 +138,17 @@ func (s *api) changeSettings(w http.ResponseWriter, r *http.Request) {
 
 // amaiState asks Amai which tools it offers right now.
 func (s *api) amaiState(w http.ResponseWriter, r *http.Request) {
-	up, err := mcp.Configured(s.Agent.Home, s.Agent.Config.Amai)
-	if err != nil {
-		fail(w, err)
-		return
-	}
 	out := struct {
 		Enabled bool     `json:"enabled"`
 		Tools   []string `json:"tools"`
 		Error   string   `json:"error,omitempty"`
-	}{Enabled: up != nil, Tools: []string{}}
-	if up != nil {
+	}{Enabled: s.Agent.Config.Amai.Enabled, Tools: []string{}}
+	if out.Enabled {
+		up, err := mcp.Find(s.Agent.Home, s.Agent.Config, mcp.AmaiName)
+		if err != nil {
+			fail(w, err)
+			return
+		}
 		if tools, err := up.Probe(r.Context()); err != nil {
 			out.Error = err.Error()
 		} else {

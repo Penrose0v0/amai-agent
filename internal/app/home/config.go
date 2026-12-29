@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +53,7 @@ type Config struct {
 	Handoff        HandoffConfig            `toml:"handoff"`
 	Server         ServerConfig             `toml:"server"`
 	Amai           AmaiConfig               `toml:"amai"`
+	MCP            map[string]MCPConfig     `toml:"mcp"`
 }
 
 type BackendConfig struct {
@@ -86,6 +89,61 @@ type AmaiConfig struct {
 	Fingerprint string   `toml:"fingerprint"` // SHA-256 of the certificate at url, if it is self-signed
 	TokenFile   string   `toml:"token_file"`  // bearer token for url, relative to credentials/
 }
+
+// MCPConfig is a tool server that every backend gets.
+type MCPConfig struct {
+	Command   []string          `toml:"command"`    // on this machine: stdio MCP server
+	Env       map[string]string `toml:"env"`        // for command; nothing secret
+	URL       string            `toml:"url"`        // or elsewhere: streamable HTTP MCP endpoint
+	TokenFile string            `toml:"token_file"` // bearer token for url, relative to credentials/
+	// Secrets are files, relative to credentials/, by the variable (command) or
+	// the HTTP header (url) that gets their content.
+	Secrets map[string]string `toml:"secrets"`
+	Approve []string          `toml:"approve"` // tools that run without asking
+}
+
+// mcpName keeps names readable in the full tool names mcp__<server>__<tool>,
+// and leaves no doubt where one part ends.
+var mcpName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// The servers that are not configured under [mcp].
+var reservedMCP = []string{"amai-agent", "amai"}
+
+func (c MCPConfig) check(name string) error {
+	switch {
+	case !mcpName.MatchString(name) || len(name) > 32:
+		return errors.New("a name consists of up to 32 lower-case letters, digits and single hyphens")
+	case slices.Contains(reservedMCP, name):
+		return errors.New("this name is taken; choose another one")
+	case (len(c.Command) == 0) == (c.URL == ""):
+		return errors.New("needs exactly one of command or url")
+	case c.URL == "":
+		if c.TokenFile != "" {
+			return errors.New("token_file belongs to a url; use secrets for a command")
+		}
+		for key := range c.Secrets {
+			if _, twice := c.Env[key]; twice {
+				return fmt.Errorf("%s is both in env and in secrets", key)
+			}
+		}
+		return nil
+	case len(c.Env) > 0:
+		return errors.New("env belongs to a command")
+	}
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("url must start with https:// or http://")
+	}
+	if u.User != nil {
+		return errors.New("a password does not belong into the url; use token_file or secrets")
+	}
+	if secret := c.TokenFile != "" || len(c.Secrets) > 0; secret && u.Scheme == "http" && !loopback(u.Hostname()) {
+		return errors.New("secrets are only sent over https, or to this machine")
+	}
+	return nil
+}
+
+func loopback(host string) bool { return host == "localhost" || net.ParseIP(host).IsLoopback() }
 
 // Duration is a time.Duration written as "30m" in TOML.
 type Duration time.Duration
@@ -141,6 +199,13 @@ const configTemplate = `# Amai Agent configuration. Commented values are the def
 # url = ""                          # or a remote MCP endpoint
 # fingerprint = ""                  # SHA-256 of its certificate, if that is self-signed
 # token_file = "amai.token"         # looked up in credentials/
+
+# [mcp.example]                     # a tool server for every backend; "amai-agent mcp list" checks them
+# command = ["npx", "-y", "some-mcp-server"]
+# env = { REGION = "eu" }
+# secrets = { API_KEY = "example-key" }  # variable = file in credentials/
+# url = ""                          # or a remote MCP endpoint, with token_file as above
+# approve = ["search"]              # tools that run without asking
 `
 
 // LoadConfig reads config.toml over the defaults, creating a commented template
@@ -185,6 +250,11 @@ func (h Home) parseConfig(data []byte) (Config, error) {
 	if cfg.Amai.Fingerprint != "" && !strings.HasPrefix(cfg.Amai.URL, "https://") {
 		return cfg, fmt.Errorf("%s: [amai] fingerprint belongs to a url with https://", h.ConfigFile())
 	}
+	for name, m := range cfg.MCP {
+		if err := m.check(name); err != nil {
+			return cfg, fmt.Errorf("%s: [mcp.%s] %w", h.ConfigFile(), name, err)
+		}
+	}
 	return cfg, nil
 }
 
@@ -194,7 +264,7 @@ func CheckListen(address string) error {
 		return nil
 	}
 	host, _, err := net.SplitHostPort(address)
-	if err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
+	if err == nil && (loopback(host)) {
 		return nil
 	}
 	return fmt.Errorf("listen %q: this is for programs on this machine, such as 127.0.0.1:7717; `remote` is for other devices", address)

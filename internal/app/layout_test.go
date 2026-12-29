@@ -19,7 +19,7 @@ var allowed = map[string][]string{
 	"interaction":          {"app", "orchestration", "execution"},
 	"orchestration":        {"app/home", "execution"},
 	"execution/state":      {"app/home"},
-	"execution/capability": {"app/home", "execution/state"},
+	"execution/capability": {"app/home", "execution"},
 	"execution/acpx":       {"app/home", "execution", "execution/capability"},
 	"execution":            {"app/home"},
 }

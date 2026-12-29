@@ -7,6 +7,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/mcp"
 )
 
 type pi struct{ plain }
@@ -21,7 +22,7 @@ func (pi) launch(l *Layer, a *agent) error {
 	return l.script(a, "pi", "pi-acp", "dist", "index.js")
 }
 
-func (pi) session(l *Layer, _ execution.Session, servers []MCPServer) ([]string, error) {
+func (pi) session(l *Layer, _ execution.Session, servers []mcp.Server) ([]string, error) {
 	if err := l.writePiWrapper(); err != nil || servers == nil {
 		return nil, err
 	}
@@ -52,12 +53,13 @@ func (l *Layer) writePiWrapper() error {
 
 func (l *Layer) piDir() string { return filepath.Join(l.Home.BackendsDir(), "pi") }
 
-func piServers(servers []MCPServer) map[string]any {
+func piServers(servers []mcp.Server) map[string]any {
 	out := map[string]any{}
 	for _, s := range servers {
-		// Shared by all Pi sessions, so nothing session-specific may go in; the
-		// memory server falls back to its working directory for the scope.
-		out[s.Name] = map[string]any{"command": s.Command[0], "args": s.Command[1:], "exposure": "direct"}
+		// Shared by all Pi sessions, so nothing session-specific may go in. The
+		// memory server falls back to its working directory for the scope, and
+		// the address of the gate is in the environment that Pi hands on.
+		out[s.Name] = map[string]any{"command": s.Command[0], "args": s.Command[1:], "exposure": "direct", "timeout": toolTimeout.Seconds()}
 	}
 	return out
 }
