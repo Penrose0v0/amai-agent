@@ -276,6 +276,12 @@ func (s *api) createSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if in.Backend != "" {
+		if err := s.checkBackend(in.Backend); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	v, err := s.Agent.NewSession(r.Context(), orchestration.Options{
 		Workspace: in.Workspace, Backend: in.Backend, Model: in.Model, Permissions: in.Permissions, Origin: Origin})
 	if err != nil {
@@ -314,8 +320,8 @@ func (s *api) messages(w http.ResponseWriter, r *http.Request) {
 
 func (s *api) switchBackend(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Backend, Model string }
-	if err := read(w, r, maxBody, &in); err != nil || in.Backend == "" {
-		fail(w, errors.Join(errBadRequest, err))
+	if err := errors.Join(read(w, r, maxBody, &in), s.checkBackend(in.Backend)); err != nil {
+		fail(w, err)
 		return
 	}
 	v, err := s.Agent.Store.Session(r.Context(), r.PathValue("id"))
@@ -336,6 +342,12 @@ func (s *api) changeSession(w http.ResponseWriter, r *http.Request) {
 	if err := read(w, r, maxBody, &in); err != nil {
 		fail(w, err)
 		return
+	}
+	if in.Backend != "" {
+		if err := s.checkBackend(in.Backend); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	v, err := s.Agent.Store.Session(r.Context(), r.PathValue("id"))
 	if err == nil && in.Permissions != "" {

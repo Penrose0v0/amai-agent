@@ -536,6 +536,12 @@ func TestSettings(t *testing.T) {
 		t.Errorf("unknown backend: %d", code)
 	}
 	id, c := f.session(), f.dial()
+	sessions := "http://" + f.local + "/v1/sessions"
+	for _, at := range []struct{ method, url string }{{"POST", sessions}, {"PATCH", sessions + "/" + id}, {"POST", sessions + "/" + id + "/backend"}} {
+		if code := call(t, http.DefaultClient, at.method, at.url, f.token, map[string]string{"backend": "nonsense"}, nil); code != http.StatusBadRequest {
+			t.Errorf("unknown backend: %s %s: %d", at.method, at.url, code)
+		}
+	}
 	c.say(request{Session: id, Prompt: "WAIT"})
 	c.expect("started")
 	if code := call(t, http.DefaultClient, "PATCH", url, f.token, map[string]string{"default_backend": "codex"}, nil); code != http.StatusConflict {

@@ -44,8 +44,8 @@ const offerLasts = time.Hour
 
 func (s *api) listModels(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !s.hasBackend(name) {
-		fail(w, errors.Join(errBadRequest, errors.New("unknown backend")))
+	if err := s.checkBackend(name); err != nil {
+		fail(w, err)
 		return
 	}
 	s.models.mu.Lock() // one at a time: each is a program of its own
@@ -66,8 +66,11 @@ func (s *api) listModels(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, v.Models)
 }
 
-func (s *api) hasBackend(name string) bool {
-	return slices.ContainsFunc(s.Backends.State(), func(b execution.Backend) bool { return b.Name == name })
+func (s *api) checkBackend(name string) error {
+	if slices.ContainsFunc(s.Backends.State(), func(b execution.Backend) bool { return b.Name == name }) {
+		return nil
+	}
+	return errors.Join(errBadRequest, errors.New("unknown backend"))
 }
 
 // forget is for when the account may be another one.
@@ -124,9 +127,11 @@ func (s *api) changeSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if in.DefaultBackend != nil && !s.hasBackend(*in.DefaultBackend) {
-		fail(w, errors.Join(errBadRequest, errors.New("unknown backend")))
-		return
+	if in.DefaultBackend != nil {
+		if err := s.checkBackend(*in.DefaultBackend); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	changes := map[string]any{}
 	set := func(key string, value *string) {
