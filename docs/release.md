@@ -2,6 +2,7 @@
 
 - MCP 服务和技能在这里配置一次，Claude Code 和 Codex 都能用，见 [backends.md](backends.md#mcp)。
 - Codex 使用 MCP 工具时，询问里写明工具和参数；`--allow execute` 不再连带放行 MCP 工具。
+- Codex 不再带上 ChatGPT 账号里的连接器（邮件、日历、GitHub 等）和插件；需要的写进 `[mcp]`。
 - 不再隐式读取 `~/.agents/skills` 和项目里未经信任的技能（此前 Codex、Pi 会读）。
 
 配置里写了 `[mcp]` 或 `trusted_projects` 之后，**v0.2.0 不能启动**（不认识的键是错误），要退回先删掉它们。数据库没有变化。

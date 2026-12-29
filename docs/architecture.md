@@ -74,7 +74,7 @@ app             组装以上各部分；数据目录与配置（home）、备份
 
 ### 依赖 ACPX 的行为
 
-升级时要重新确认（以 0.27.4 的源码和实测为准）：
+升级时要重新确认（以 0.27.4 的源码和实测为准）。Codex 适配器升级时另外确认：登录后的会话记录里没有 `mcp__codex_apps`，这只有真实登录才看得到。
 
 - **静默失忆**。加载会话失败时，它可能悄悄新建会话并以成功退出，会话记录号不变，与文档说的报错不符。所以这里检查事件流：出现预期外的 `session/new` 或会话号不符，就在提示发出前中止，走交接。
 - MCP 配置变化而后端仍在预热时拒绝执行。同样走交接。
@@ -104,7 +104,7 @@ Claude Code / Codex / Pi ── amai-agent mcp serve <名称> ── 使用者�
 
 - 来源依次是：受信任项目里，从工作目录到仓库根的 `.agents/skills`、`.claude/skills`；然后是自己的 `skills/`。同名时先找到的有效。
 - 技能是 Agent 会照做的指令，所以项目要先由使用者信任（`trusted_projects`，`amai-agent skill trust`）。没有信任时只提示，不加载。
-- 不读取 `~/.agents/skills`、`~/.claude/skills`；Codex 和 Pi 自己的加载已关掉。Claude Code 内置的技能随程序提供，仍然在。
+- 不读取 `~/.agents/skills`、`~/.claude/skills`；Codex 和 Pi 自己的加载已关掉，Codex 随 ChatGPT 账号带来的连接器和插件也关掉。Claude Code 内置的技能随程序提供，仍然在。
 - 目录变化时重新给出。技能所在的目录可以不经询问读取，其中的脚本照常询问。
 
 ### 权限

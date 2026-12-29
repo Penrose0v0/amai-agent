@@ -61,8 +61,9 @@ func writeCodexConfig(h home.Home) error {
 }
 
 // codexConfig turns Codex's own memory and skills off, which has it look in
-// ~/.agents, among others. It lets it call our tools without asking: it would not
-// say which tool it is about, and the tools ask themselves.
+// ~/.agents, among others, and the apps and plugins of the ChatGPT account, such
+// as its mail, which come with the login. It lets it call our tools without
+// asking: it would not say which tool it is about, and the tools ask themselves.
 // The adapter would trust a workspace it does not know, and so the project's own
 // Codex settings.
 func codexConfig(workspace string, servers []mcp.Server) string {
@@ -72,7 +73,7 @@ func codexConfig(workspace string, servers []mcp.Server) string {
 			"startup_timeout_sec": startTimeout.Seconds(), "tool_timeout_sec": toolTimeout.Seconds()}
 	}
 	cfg := map[string]any{
-		"features": map[string]bool{"memories": false},
+		"features": map[string]bool{"memories": false, "apps": false, "plugins": false},
 		"skills":   map[string]any{"include_instructions": false, "bundled": map[string]bool{"enabled": false}},
 		"memories": map[string]bool{"generate_memories": false, "use_memories": false},
 		"projects": map[string]any{workspace: map[string]string{"trust_level": "untrusted"}},
