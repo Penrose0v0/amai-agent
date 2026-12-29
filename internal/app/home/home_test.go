@@ -61,6 +61,7 @@ func TestLoadConfig(t *testing.T) {
 		"[amai]\nenabled = true":         "exactly one",
 		"[memory]\nrecall_limit = \"x\"": "recall_limit",
 
+		"trusted_projects = [\"code/app\"]":                                        "absolute",
 		"[mcp.x]\ncomand = [\"x\"]":                                                "unknown keys",
 		"[mcp.x]\napprove = [\"y\"]":                                               "exactly one",
 		"[mcp.x]\ncommand = [\"x\"]\nurl = \"https://x\"":                          "exactly one",

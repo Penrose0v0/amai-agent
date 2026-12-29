@@ -147,6 +147,44 @@ func TestCompactionBringsMemoryBack(t *testing.T) {
 	}
 }
 
+func TestSkillsAreListedAgainWhenTheyChange(t *testing.T) {
+	a, f, s := setup(t)
+	write := func(description string) {
+		dir := filepath.Join(a.Home.SkillsDir(), "greet")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+description+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn(t, a, s, "one")
+	if strings.Contains(f.last(), "# Skills") {
+		t.Errorf("there are none:\n%s", f.last())
+	}
+	write("Say hello")
+	turn(t, a, s, "two")
+	if want := "- greet: Say hello (" + filepath.Join(a.Home.SkillsDir(), "greet", "SKILL.md") + ")\n"; !strings.Contains(f.last(), want) {
+		t.Errorf("no %q in:\n%s", want, f.last())
+	}
+	turn(t, a, s, "three")
+	if f.last() != "three" {
+		t.Errorf("listed again:\n%s", f.last())
+	}
+	write("Say goodbye")
+	turn(t, a, s, "four")
+	if !strings.Contains(f.last(), "Say goodbye") {
+		t.Errorf("the change is missing:\n%s", f.last())
+	}
+	if err := os.RemoveAll(a.Home.SkillsDir()); err != nil {
+		t.Fatal(err)
+	}
+	turn(t, a, s, "five")
+	if !strings.Contains(f.last(), "not available any more") {
+		t.Errorf("still offered:\n%s", f.last())
+	}
+}
+
 func TestSwitchingBackendsHandsOverOnlyWhatWasMissed(t *testing.T) {
 	a, f, s := setup(t)
 	turn(t, a, s, "alpha question")

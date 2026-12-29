@@ -2,16 +2,14 @@ package orchestration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"maps"
-	"os"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/goccy/go-yaml"
-
+	"amai-agent/internal/execution/capability/skill"
 	"amai-agent/internal/execution/state/memory"
 	"amai-agent/internal/execution/state/store"
 )
@@ -22,6 +20,8 @@ const (
 	// preamble marks, among the injected items, that a backend session knows
 	// about the memory tools.
 	preambleKey = "preamble"
+	// skillsKey marks the list of skills that it was given.
+	skillsKey = "skills"
 	// maxHandoffMessage bounds one message in a handoff; the rest can be read
 	// with the session_history tool.
 	maxHandoffMessage = 6000
@@ -46,11 +46,11 @@ The user may let you use their own devices through Amai: see what is on screen n
 // message decides what to send for a prompt. A slash command only works as the
 // very first characters, so it goes out alone and any new context waits for the
 // next turn; a session that knows nothing yet gets its context regardless.
-func (a *Agent) message(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
+func (a *Agent) message(ctx context.Context, s store.Session, workspace, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
 	if strings.HasPrefix(prompt, "/") && native.SessionID != "" && len(missedBy(native, history)) == 0 {
 		return prompt, native.Injected, nil
 	}
-	return a.compose(ctx, s, scope, native, history, prompt, now)
+	return a.compose(ctx, s, workspace, scope, native, history, prompt, now)
 }
 
 func missedBy(native store.Native, history []store.Message) []store.Message {
@@ -66,7 +66,7 @@ func missedBy(native store.Native, history []store.Message) []store.Message {
 // compose builds the text sent to the backend: what it does not know yet,
 // what the user is looking at now, and the user's prompt. It returns the updated
 // set of injected items.
-func (a *Agent) compose(ctx context.Context, s store.Session, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
+func (a *Agent) compose(ctx context.Context, s store.Session, workspace, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
 	injected := maps.Clone(native.Injected)
 	var b strings.Builder
 	fresh := injected[preambleKey] == ""
@@ -76,8 +76,8 @@ func (a *Agent) compose(ctx context.Context, s store.Session, scope string, nati
 		if a.Config.Amai.Enabled {
 			b.WriteString(amaiText)
 		}
-		b.WriteString(a.skills())
 	}
+	a.writeSkills(&b, workspace, injected)
 
 	entries, err := a.Memory.List(memory.Global, scope)
 	if err != nil {
@@ -189,34 +189,22 @@ func middleOut(text string, n int) string {
 	return string(r[:head]) + fmt.Sprintf("\n[… %d characters omitted …]\n", len(r)-n) + string(r[len(r)-(n-head):])
 }
 
-// skills lists the skills in the data root. The agent reads a skill's file
-// itself when it decides to use it.
-func (a *Agent) skills() string {
-	dirs, err := os.ReadDir(a.Home.SkillsDir())
-	if err != nil {
-		slog.Warn("skills not listed", "error", err)
-		return ""
+// writeSkills lists the skills, again whenever the list has changed.
+func (a *Agent) writeSkills(b *strings.Builder, workspace string, injected map[string]string) {
+	list := skill.Find(a.Home, a.Config, workspace).Text()
+	hash := ""
+	if list != "" {
+		sum := sha256.Sum256([]byte(list))
+		hash = hex.EncodeToString(sum[:8])
 	}
-	var b strings.Builder
-	for _, d := range dirs {
-		path := filepath.Join(a.Home.SkillsDir(), d.Name(), "SKILL.md")
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		var meta struct {
-			Description string `yaml:"description"`
-		}
-		if rest, ok := strings.CutPrefix(string(data), "---\n"); ok {
-			head, _, _ := strings.Cut(rest, "\n---")
-			if err := yaml.Unmarshal([]byte(head), &meta); err != nil {
-				slog.Warn("skill has invalid front matter", "path", path, "error", err)
-			}
-		}
-		fmt.Fprintf(&b, "- %s: %s (%s)\n", d.Name(), clip(strings.Join(strings.Fields(meta.Description), " "), 300), path)
+	if injected[skillsKey] == hash {
+		return
 	}
-	if b.Len() == 0 {
-		return ""
+	b.WriteString("\n# Skills\nInstructions for particular kinds of task, in files. ")
+	if list == "" {
+		b.WriteString("The ones listed earlier are not available any more.\n")
+	} else {
+		b.WriteString("Before a task that a description matches, read that file completely and follow it; you may read it without asking. Paths in it are relative to its directory. This list replaces any earlier one.\n" + list)
 	}
-	return "\n# Skills\nRead a skill's file before doing a task it covers.\n" + b.String()
+	injected[skillsKey] = hash
 }

@@ -60,8 +60,9 @@ func writeCodexConfig(h home.Home) error {
 	return home.WriteFile(path, []byte("cli_auth_credentials_store = \"file\"\n"), 0o600)
 }
 
-// codexConfig turns Codex's own memory off and lets it call our tools without
-// asking: it would not say which tool it is about, and the tools ask themselves.
+// codexConfig turns Codex's own memory and skills off, which has it look in
+// ~/.agents, among others. It lets it call our tools without asking: it would not
+// say which tool it is about, and the tools ask themselves.
 // The adapter would trust a workspace it does not know, and so the project's own
 // Codex settings.
 func codexConfig(workspace string, servers []mcp.Server) string {
@@ -72,6 +73,7 @@ func codexConfig(workspace string, servers []mcp.Server) string {
 	}
 	cfg := map[string]any{
 		"features": map[string]bool{"memories": false},
+		"skills":   map[string]any{"include_instructions": false, "bundled": map[string]bool{"enabled": false}},
 		"memories": map[string]bool{"generate_memories": false, "use_memories": false},
 		"projects": map[string]any{workspace: map[string]string{"trust_level": "untrusted"}},
 	}

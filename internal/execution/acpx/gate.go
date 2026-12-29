@@ -23,6 +23,7 @@ import (
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
 	"amai-agent/internal/execution/capability/mcp"
+	"amai-agent/internal/execution/capability/skill"
 )
 
 // gate decides the permission requests of one turn. It lives in the process
@@ -75,6 +76,9 @@ func (l *Layer) newGate(s execution.Session, approve func(context.Context, execu
 	}
 	g := &gate{turn: rand.Text(), mode: mode, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir()},
 		mu: mu, approve: approve, emit: emit}
+	for _, v := range skill.Find(l.Home, l.Config, s.Workspace).Skills {
+		g.readable = append(g.readable, v.Dir())
+	}
 	for _, srv := range l.Servers(s) {
 		g.servers = append(g.servers, mcp.Tool(srv.Name, ""))
 		for _, tool := range srv.Approve {

@@ -18,6 +18,7 @@ import (
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
+	"amai-agent/internal/execution/capability/skill"
 	"amai-agent/internal/execution/state/memory"
 	"amai-agent/internal/execution/state/store"
 	"amai-agent/internal/orchestration"
@@ -124,6 +125,9 @@ func (ch *chat) loop(ctx context.Context) error {
 	defer rl.Close()
 	ch.ask = &approver{rl: rl, out: ch.out}
 	ch.banner()
+	if dirs := skill.Find(ch.Home, ch.Config, ch.Home.Expand(ch.s.Workspace)).Untrusted; len(dirs) > 0 {
+		ch.out.note("· this project has skills of its own, which are not used; `amai-agent skill trust` changes that")
+	}
 	defer func() { ch.leave(ctx) }()
 	for {
 		line, err := ch.read(rl)

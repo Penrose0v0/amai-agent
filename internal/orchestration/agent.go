@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -82,17 +81,7 @@ func (a *Agent) Scope(workspace string) string {
 	if a.Home.Portable(workspace) == a.Home.Portable(a.Home.Workspace()) {
 		return memory.Global
 	}
-	root := workspace
-	for dir := workspace; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			root = dir
-			break
-		}
-		if dir == filepath.Dir(dir) {
-			break
-		}
-	}
-	return memory.ProjectScope(filepath.Base(root))
+	return memory.ProjectScope(filepath.Base(home.ProjectRoot(workspace)))
 }
 
 // SwitchBackend moves a session to another backend. The next turn hands over
@@ -218,7 +207,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	}
 	var result execution.Result
 	for attempt := 0; ; attempt++ {
-		text, injected, cerr := a.message(ctx, s, scope, native, history, prompt, o.Context)
+		text, injected, cerr := a.message(ctx, s, dir, scope, native, history, prompt, o.Context)
 		if cerr != nil {
 			return none, errors.Join(cerr, a.Store.SetStatus(record, s.ID, seq, store.Failed))
 		}

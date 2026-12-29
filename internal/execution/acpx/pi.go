@@ -48,7 +48,7 @@ func (l *Layer) writePiWrapper() error {
 	if err := os.MkdirAll(l.piDir(), 0o700); err != nil {
 		return err
 	}
-	return home.WriteFile(l.piWrapper(), []byte("#!/bin/sh\nHOME="+quote(userHome)+" exec "+quote(l.program("pi"))+" \"$@\"\n"), 0o700)
+	return home.WriteFile(l.piWrapper(), []byte("#!/bin/sh\nHOME="+quote(userHome)+" exec "+quote(l.program("pi"))+" \"$@\" --no-skills\n"), 0o700)
 }
 
 func (l *Layer) piDir() string { return filepath.Join(l.Home.BackendsDir(), "pi") }

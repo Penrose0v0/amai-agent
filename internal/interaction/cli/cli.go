@@ -25,6 +25,7 @@ import (
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
 	"amai-agent/internal/execution/capability/mcp"
+	"amai-agent/internal/execution/capability/skill"
 	"amai-agent/internal/execution/state/memory"
 	"amai-agent/internal/execution/state/store"
 	"amai-agent/internal/orchestration"
@@ -77,7 +78,7 @@ func newRoot(a *app) *cobra.Command {
 	root.RunE = chat.RunE
 	root.Flags().AddFlagSet(chat.Flags())
 	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(), a.serviceCommand(), a.clientsCommand(),
-		a.setupCommand(), a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
+		a.setupCommand(), a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(), a.skillCommand(),
 		&cobra.Command{Use: core.RelayCommand, Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
 			return core.Relay(args)
 		}},
@@ -520,6 +521,54 @@ func (a *app) mcpCommand() *cobra.Command {
 		})},
 		&cobra.Command{Use: core.ToolsCommand[1] + " <name>", Short: "Serve a server's tools to a backend on standard input and output", Hidden: true, Args: cobra.ExactArgs(1),
 			RunE: a.with(func(c *cobra.Command, args []string) error { return a.ServeTools(c.Context(), args[0]) })})
+	return c
+}
+
+func (a *app) skillCommand() *cobra.Command {
+	c := &cobra.Command{Use: "skill", Aliases: []string{"skills"}, Short: "Show the skills that every backend gets",
+		Long: "Show the skills that every backend gets: the agent's own, in skills/ in the data root, and those in .agents/skills\nand .claude/skills of projects that you trust. A skill is a directory with a SKILL.md, see https://agentskills.io."}
+	show := func(out io.Writer, list skill.Catalog) {
+		for _, s := range list.Skills {
+			fmt.Fprintf(out, "%s  %s\n  %s\n", s.Name, a.Home.Portable(s.Path), s.Description)
+		}
+		for _, l := range list.LeftOut {
+			fmt.Fprintf(out, "✗ %s: %v\n", a.Home.Portable(l.Path), l.Err)
+		}
+		for _, dir := range list.Untrusted {
+			fmt.Fprintf(out, "- %s: not used, the project is not trusted (amai-agent skill trust)\n", a.Home.Portable(dir))
+		}
+	}
+	c.AddCommand(
+		&cobra.Command{Use: "list", Short: "List the skills for the current directory", Args: cobra.NoArgs, RunE: a.with(func(c *cobra.Command, _ []string) error {
+			dir, err := a.workspace("")
+			if err != nil {
+				return err
+			}
+			list := skill.Find(a.Home, a.Config, dir)
+			show(c.OutOrStdout(), list)
+			if len(list.Skills) == 0 {
+				fmt.Fprintf(c.OutOrStdout(), "none; put directories with a SKILL.md into %s\n", a.Home.SkillsDir())
+			}
+			return nil
+		})},
+		&cobra.Command{Use: "trust [dir]", Short: "Use the skills of a project (default: the current one)", Args: cobra.MaximumNArgs(1),
+			Long: "Use the skills of a project. Its skills are instructions that the agent follows, so only trust what you would run.\nA running service notices after a restart. To take it back, remove the project from trusted_projects in config.toml.",
+			RunE: a.with(func(c *cobra.Command, args []string) error {
+				dir, err := a.workspace(strings.Join(args, ""))
+				if err != nil {
+					return err
+				}
+				if a.Home.Trusted(a.Config, dir) == "" {
+					root := home.ProjectRoot(dir)
+					a.Config.TrustedProjects = append(a.Config.TrustedProjects, a.Home.Portable(root))
+					if err := a.Home.EditConfig(map[string]any{"trusted_projects": a.Config.TrustedProjects}); err != nil {
+						return err
+					}
+				}
+				fmt.Fprintln(c.OutOrStdout(), "trusted: "+a.Home.Trusted(a.Config, dir))
+				show(c.OutOrStdout(), skill.Find(a.Home, a.Config, dir))
+				return nil
+			})})
 	return c
 }
 

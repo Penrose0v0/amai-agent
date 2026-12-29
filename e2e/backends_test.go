@@ -260,6 +260,32 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			}
 		})
 	}
+	t.Run("skills", func(t *testing.T) {
+		t.Parallel()
+		m := *m
+		m.t = t
+		m.skills("claude", "codex")
+		for _, backend := range []string{"claude", "codex"} {
+			t.Run(backend, func(t *testing.T) {
+				t.Parallel()
+				m := m
+				m.t = t
+				for _, c := range [][2]string{
+					{"SEEN about the project's skill", "yes"},
+					{"SEEN about the agent's skill", "yes"},
+					{"SEEN about a stray skill", "no"},
+					{"SEEN stray/SKILL.md", "no"}, // Codex leaves out descriptions if the model is small
+					{"READ " + filepath.Join(m.user, "repo/.agents/skills/ship/SKILL.md"), "body of ship"},
+					{"READ " + filepath.Join(m.home, "skills/own/SKILL.md"), "body of own"},
+				} {
+					out := m.run("run", "-b", backend, c[0])
+					if ok := strings.HasSuffix(out, c[1]); !ok && !(strings.HasPrefix(c[0], "READ") && strings.Contains(out, c[1])) {
+						t.Errorf("%q: %s, want %s", c[0], out, c[1])
+					}
+				}
+			})
+		}
+	})
 	t.Run("switching", func(t *testing.T) {
 		t.Parallel()
 		m := *m

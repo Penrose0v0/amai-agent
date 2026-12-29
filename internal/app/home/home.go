@@ -118,6 +118,37 @@ func within(root, path string) (string, bool) {
 	return "", false
 }
 
+// Inside reports whether path is dir or below it, after following links.
+func Inside(dir, path string) bool {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	_, ok := within(dir, path)
+	return ok
+}
+
+// ProjectRoot is the Git repository around a directory, or the directory itself.
+func ProjectRoot(dir string) string {
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+			return d
+		}
+		if d == filepath.Dir(d) {
+			return dir
+		}
+	}
+}
+
+// Trusted returns the trusted project that a directory belongs to, or "".
+func (h Home) Trusted(cfg Config, dir string) string {
+	for _, p := range cfg.TrustedProjects {
+		if p = h.Expand(p); Inside(p, dir) {
+			return p
+		}
+	}
+	return ""
+}
+
 func join(prefix, rel string) string {
 	if rel == "." {
 		return prefix

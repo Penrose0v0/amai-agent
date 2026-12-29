@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -54,6 +55,8 @@ type Config struct {
 	Server         ServerConfig             `toml:"server"`
 	Amai           AmaiConfig               `toml:"amai"`
 	MCP            map[string]MCPConfig     `toml:"mcp"`
+	// TrustedProjects are directories whose skills the agent may follow.
+	TrustedProjects []string `toml:"trusted_projects"`
 }
 
 type BackendConfig struct {
@@ -179,6 +182,7 @@ const configTemplate = `# Amai Agent configuration. Commented values are the def
 # permissions = "approve-reads"     # approve-reads (ask about the rest) | approve-all | deny-all; not for jobs
 # turn_timeout = "30m"
 # warm_ttl = "2m"                   # how long an idle execution process stays warm
+# trusted_projects = ["~/code/app"] # use the skills in their .agents/skills and .claude/skills
 
 # [backends.claude]
 # model = ""                        # empty: the backend's own default
@@ -249,6 +253,11 @@ func (h Home) parseConfig(data []byte) (Config, error) {
 	}
 	if cfg.Amai.Fingerprint != "" && !strings.HasPrefix(cfg.Amai.URL, "https://") {
 		return cfg, fmt.Errorf("%s: [amai] fingerprint belongs to a url with https://", h.ConfigFile())
+	}
+	for _, p := range cfg.TrustedProjects {
+		if !filepath.IsAbs(h.Expand(p)) {
+			return cfg, fmt.Errorf("%s: trusted_projects: %q is not an absolute path", h.ConfigFile(), p)
+		}
 	}
 	for name, m := range cfg.MCP {
 		if err := m.check(name); err != nil {

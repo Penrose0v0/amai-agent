@@ -18,6 +18,7 @@ import (
 	"amai-agent/internal/app/backup"
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution/capability/mcp"
+	"amai-agent/internal/execution/capability/skill"
 	"amai-agent/internal/execution/state/store"
 	"amai-agent/internal/interaction/server"
 	"amai-agent/internal/orchestration/scheduler"
@@ -439,6 +440,11 @@ func (a *app) doctorCommand() *cobra.Command {
 			} else {
 				report(b.Name, err, a.Backends.LoginState(b.Name))
 			}
+		}
+		skills := skill.Find(a.Home, a.Config, a.Home.Workspace())
+		report("skills", nil, fmt.Sprintf("%d", len(skills.Skills)))
+		for _, l := range skills.LeftOut {
+			fmt.Fprintf(w, "- %-10s %s is not used: %v\n", "skills", l.Path, l.Err)
 		}
 		sessions, err := a.Store.Sessions(c.Context(), 100000)
 		report("sessions", err, fmt.Sprintf("%d", len(sessions)))
