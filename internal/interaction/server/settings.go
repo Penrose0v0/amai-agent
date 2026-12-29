@@ -116,7 +116,7 @@ func (s *api) changeSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if s.turns.busy() || len(running) > 0 {
+	if s.hub.Busy() || len(running) > 0 {
 		reply(w, http.StatusConflict, map[string]any{"error": problem{Code: "busy", Message: "a task is running; change the settings when it is done"}})
 		return
 	}
@@ -205,8 +205,8 @@ func (s *api) setup(w http.ResponseWriter, r *http.Request) {
 	if err == nil && login {
 		here := r.TLS == nil
 		err = s.Backends.SignIn(ctx, backend, here, execution.Dialog{
-			Open: func(page, code string) {
-				send(step{Type: "open", URL: page, Code: code, Here: here, Paste: backend == "claude"})
+			Open: func(p execution.LoginPage) {
+				send(step{Type: "open", URL: p.URL, Code: p.Code, Here: here, Paste: p.Paste})
 			},
 			Code: func(ctx context.Context) (string, error) {
 				select {

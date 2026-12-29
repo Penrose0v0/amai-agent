@@ -1,6 +1,7 @@
-// Package orchestration runs conversations: it owns sessions, decides what
-// context a backend needs for a turn, and keeps the agent's memory up to date.
-// It depends on the execution interface, never on a particular backend.
+// Package orchestration runs conversations: it decides what context a backend
+// needs for a turn, coordinates turns that run at the same time and whoever
+// watches them, and keeps the agent's memory up to date. It depends on the
+// execution interface, never on a particular backend.
 package orchestration
 
 import (
@@ -29,6 +30,8 @@ type Agent struct {
 	Store  *store.Store
 	Memory *memory.Memory
 	Layer  execution.Layer
+
+	grants grants
 }
 
 // Options for a new session. Empty fields take configured defaults.
@@ -109,6 +112,7 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 		return err
 	}
 	defer lock.Unlock()
+	a.Forget(id)
 	return a.Store.DeleteSession(ctx, id)
 }
 
@@ -126,7 +130,9 @@ func (a *Agent) lock(sessionID string) (*flock.Flock, error) {
 // TurnOptions say who is watching a turn. The zero value is an unattended turn.
 type TurnOptions struct {
 	Emit    func(execution.Event)
-	Approve func(context.Context, execution.Permission) bool
+	Approve func(context.Context, execution.Permission) Decision
+	// Reused, if set, hears of actions that an earlier answer allows.
+	Reused func(execution.Permission)
 	// Permissions, if set, are used instead of the session's own.
 	Permissions string
 	// Context and Images are what the user is looking at while asking. They go
@@ -141,7 +147,7 @@ type TurnOptions struct {
 func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOptions) (store.Message, error) {
 	var none store.Message
 	if strings.TrimSpace(prompt) == "" {
-		return none, errors.New("the prompt is empty")
+		return none, ErrNoPrompt
 	}
 	emit := o.Emit
 	if emit == nil {
@@ -219,7 +225,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		result, err = a.Layer.Prompt(ctx, execution.Session{
 			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
 			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
-		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: watch, Approve: o.Approve})
+		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: watch, Approve: a.approver(s.ID, o)})
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
 			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}

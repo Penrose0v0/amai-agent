@@ -1,16 +1,20 @@
 # 架构
 
-一个 Go 二进制，模块化单体，三部分：
+一个 Go 二进制，模块化单体，三个系统：
 
 ```
-Interaction     cli（聊天、命令）   server（HTTP / WebSocket）
-                        │                    │
-Orchestration   orchestrator ── scheduler ── backup
-                  │      │
-                store  memory ◄── mcpserver（后端主动检索、写入）
-                  │
-Execution       execution.Layer ── acpx ── ACPX ── Claude Code / Codex / Pi
+Interaction     cli（聊天、命令）        server（HTTP / WebSocket）
+                     │                        │
+Orchestration   Agent（一轮对话、提取记忆、授权）── Hub（并发的轮次、旁观者、提问）── scheduler
+                     │
+Execution       ├ 后端         execution.Layer ── acpx ── ACPX ── Claude Code / Codex / Pi
+                ├ Capability   mcp（后端主动调用的工具，含记忆）
+                └ State        store（会话、消息、任务）  memory（Agent 自己的记忆）
+
+app             组装以上各部分；数据目录与配置（home）、备份（backup）
 ```
+
+依赖只能从上往下，由 `internal/app/layout_test.go` 检查。命令行自己等一轮结束；会断线、会有多个人同时看的入口走 `Hub`：轮次属于 `Hub`，不属于发起它的连接。
 
 执行层保留自己的 Agent Loop、会话内上下文、压缩和工具。上层只看到 `execution.Layer`：给一个会话和一段文本，返回事件和结果。
 

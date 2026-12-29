@@ -1,5 +1,4 @@
-// Package cli is the command line interface and the place where the parts of the
-// program are put together.
+// Package cli is the command line interface.
 package cli
 
 import (
@@ -22,10 +21,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	core "amai-agent/internal/app"
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
-	"amai-agent/internal/execution/acpx"
-	"amai-agent/internal/execution/capability/mcp"
 	"amai-agent/internal/execution/state/memory"
 	"amai-agent/internal/execution/state/store"
 	"amai-agent/internal/orchestration"
@@ -35,8 +33,7 @@ type app struct {
 	version string
 	homeDir string // --home
 
-	*orchestration.Agent
-	layer *acpx.Layer
+	*core.App // while a command runs that needs it, see with
 }
 
 // Main runs the program and returns its exit code.
@@ -80,8 +77,8 @@ func newRoot(a *app) *cobra.Command {
 	root.Flags().AddFlagSet(chat.Flags())
 	root.AddCommand(chat, a.runCommand(), a.sessionsCommand(), a.memoryCommand(), a.jobCommand(), a.serveCommand(), a.serviceCommand(), a.clientsCommand(),
 		a.setupCommand(), a.loginCommand(), a.logoutCommand(), a.doctorCommand(), a.backupCommand(), a.relocateCommand(), a.mcpCommand(),
-		&cobra.Command{Use: acpx.RelayCommand, Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
-			return acpx.Relay(args)
+		&cobra.Command{Use: core.RelayCommand, Hidden: true, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
+			return core.Relay(args)
 		}},
 		&cobra.Command{Use: "version", Short: "Print the version", Args: cobra.NoArgs, Run: func(c *cobra.Command, _ []string) {
 			fmt.Fprintln(c.OutOrStdout(), a.version)
@@ -89,56 +86,12 @@ func newRoot(a *app) *cobra.Command {
 	return root
 }
 
-// open loads everything a command needs. Close must be called afterwards.
 func (a *app) open() error {
-	h, err := home.Resolve(a.homeDir)
-	if err != nil {
-		return err
+	opened, err := core.Open(a.version, a.homeDir)
+	if err == nil {
+		a.App = opened
 	}
-	if err := h.Init(); err != nil {
-		return err
-	}
-	cfg, err := h.LoadConfig()
-	if err != nil {
-		return err
-	}
-	st, err := store.Open(h.StateDB())
-	if err != nil {
-		return err
-	}
-	mem, err := memory.Open(h)
-	if err != nil {
-		st.Close()
-		return err
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	a.layer = &acpx.Layer{Home: h, Config: cfg, Self: self, Servers: func(s execution.Session) []acpx.MCPServer {
-		servers := []acpx.MCPServer{{
-			Name:    mcp.MemoryName,
-			Command: []string{self, "--home", h.Root, "mcp"},
-			Env:     map[string]string{"AMAI_AGENT_SESSION": s.Tag, "AMAI_AGENT_SCOPE": s.Scope},
-			Tools:   mcp.MemoryTools,
-		}}
-		if cfg.Amai.Enabled {
-			tools := mcp.AmaiTools
-			if mode, _, _ := home.SplitPermissions(s.Permissions); mode != home.DenyAll { // invalid ones are refused later
-				tools = slices.Concat(tools, mcp.AmaiDeviceTools)
-			}
-			servers = append(servers, acpx.MCPServer{Name: mcp.AmaiName, Command: []string{self, "--home", h.Root, "mcp", "--amai"}, Tools: tools})
-		}
-		return servers
-	}}
-	a.Agent = &orchestration.Agent{Home: h, Config: cfg, Store: st, Memory: mem, Layer: a.layer}
-	return nil
-}
-
-func (a *app) close() {
-	if err := errors.Join(a.Memory.Close(), a.Store.Close()); err != nil {
-		slog.Warn("close", "error", err)
-	}
+	return err
 }
 
 // with wraps a command body with open and close.
@@ -147,7 +100,7 @@ func (a *app) with(fn func(*cobra.Command, []string) error) func(*cobra.Command,
 		if err := a.open(); err != nil {
 			return err
 		}
-		defer a.close()
+		defer func() { a.Close() }() // `serve` may have opened it anew
 		return fn(c, args)
 	}
 }
@@ -175,7 +128,7 @@ func (a *app) checkBackend(name string) error {
 	if name == "" {
 		name = a.Config.DefaultBackend
 	}
-	return a.layer.Available(name)
+	return a.Backends.Available(name)
 }
 
 // workspace resolves -C. In the user's home directory itself the agent works in
@@ -296,7 +249,7 @@ func (a *app) runCommand() *cobra.Command {
 				return rerr
 			}
 			defer rl.Close()
-			err = newApprover(rl, p).watch(c.Context(), turn)
+			err = (&approver{rl: rl, out: p}).watch(c.Context(), turn)
 		default:
 			err = turn(c.Context(), orchestration.TurnOptions{Emit: p.event})
 		}
@@ -448,14 +401,14 @@ func (a *app) loginCommand() *cobra.Command {
 	}
 	c.Flags().BoolVar(&device, "device-auth", false, "codex: log in with a code, for a machine without a browser")
 	c.RunE = a.with(func(c *cobra.Command, args []string) error {
-		if args[0] == "claude" && !term.IsTerminal(int(os.Stdin.Fd())) {
+		if a.Backends.PrintsToken(args[0]) && !term.IsTerminal(int(os.Stdin.Fd())) {
 			token, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
 			if err != nil {
 				return err
 			}
-			return acpx.SaveClaudeToken(a.Home, string(token))
+			return a.Backends.SaveToken(args[0], string(token))
 		}
-		cmd, err := a.layer.Login(c.Context(), args[0], device)
+		cmd, err := a.Backends.Login(c.Context(), args[0], device)
 		if err != nil {
 			return err
 		}
@@ -463,16 +416,16 @@ func (a *app) loginCommand() *cobra.Command {
 		if err := cmd.Run(); err != nil {
 			return err
 		}
-		if args[0] == "claude" {
+		if a.Backends.PrintsToken(args[0]) {
 			token, err := readSecret("Paste the token here (it is not shown): ")
 			if err != nil {
 				return err
 			}
-			if err := acpx.SaveClaudeToken(a.Home, token); err != nil {
+			if err := a.Backends.SaveToken(args[0], token); err != nil {
 				return err
 			}
 		}
-		fmt.Fprintln(c.OutOrStdout(), args[0]+": "+a.layer.LoginState(args[0]))
+		fmt.Fprintln(c.OutOrStdout(), args[0]+": "+a.Backends.LoginState(args[0]))
 		return nil
 	})
 	return c
@@ -485,7 +438,7 @@ func (a *app) logoutCommand() *cobra.Command {
 		Long:  "Forget this agent's own login. A Claude token stays valid until it is revoked in the settings on claude.ai.",
 		Args:  cobra.ExactArgs(1),
 		RunE: a.with(func(c *cobra.Command, args []string) error {
-			return a.layer.Logout(c.Context(), args[0])
+			return a.Backends.Logout(c.Context(), args[0])
 		}),
 	}
 }
@@ -506,7 +459,7 @@ func (a *app) setupCommand() *cobra.Command {
 		Short: "Install ACPX and backend adapters into the data root",
 		Long: "Install ACPX and the adapters of the given backends (default: claude and codex) into the data root.\n" +
 			"Nothing outside the data root changes. Node.js is downloaded there if none is installed.",
-		ValidArgs: acpx.Backends,
+		ValidArgs: core.Installable,
 		RunE: a.with(func(c *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				args = []string{"claude", "codex"}
@@ -514,7 +467,7 @@ func (a *app) setupCommand() *cobra.Command {
 			if slices.Contains(args, "none") { // only Node.js and ACPX, for custom agents
 				args = nil
 			}
-			return acpx.Setup(c.Context(), a.Home, args, c.OutOrStdout())
+			return a.Setup(c.Context(), args, c.OutOrStdout())
 		}),
 	}
 }
@@ -536,36 +489,15 @@ func (a *app) relocateCommand() *cobra.Command {
 }
 
 func (a *app) mcpCommand() *cobra.Command {
-	var personal bool
+	var amai bool
 	c := &cobra.Command{
-		Use:    "mcp",
+		Use:    core.ToolsCommand,
 		Short:  "Serve the agent's memory over MCP on standard input and output",
 		Hidden: true,
 		Args:   cobra.NoArgs,
-		RunE: a.with(func(c *cobra.Command, _ []string) error {
-			if personal {
-				up, err := mcp.Configured(a.Home, a.Config.Amai)
-				if err != nil {
-					return err
-				}
-				if up == nil {
-					return errors.New("the Amai integration is off")
-				}
-				return up.Proxy(c.Context())
-			}
-			scope := os.Getenv("AMAI_AGENT_SCOPE")
-			if scope == "" { // started by a backend that does not pass our environment on
-				cwd, err := os.Getwd()
-				if err != nil {
-					return err
-				}
-				scope = a.Scope(cwd)
-			}
-			srv := &mcp.MemoryServer{Memory: a.Memory, Store: a.Store, Scope: scope, Session: os.Getenv("AMAI_AGENT_SESSION")}
-			return srv.Run(c.Context(), a.version)
-		}),
+		RunE:   a.with(func(c *cobra.Command, _ []string) error { return a.ServeTools(c.Context(), amai) }),
 	}
-	c.Flags().BoolVar(&personal, "amai", false, "serve Amai's tools instead, or none while it is offline")
+	c.Flags().BoolVar(&amai, "amai", false, "serve Amai's tools instead, or none while it is offline")
 	return c
 }
 

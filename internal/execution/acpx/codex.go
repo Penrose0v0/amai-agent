@@ -1,0 +1,87 @@
+package acpx
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"amai-agent/internal/app/home"
+	"amai-agent/internal/execution"
+)
+
+// CodexLogin is the login of this data root, as a path below it, separate from
+// the user's own Codex. Codex rewrites it whenever it refreshes the login, which
+// makes every other copy useless. Only one machine may hold it.
+const CodexLogin = "backends/codex/auth.json"
+
+type codex struct{ plain }
+
+func (codex) launch(l *Layer, a *agent) error {
+	a.Env["CODEX_HOME"] = codexHome(l.Home)
+	a.Env["INITIAL_AGENT_MODE"] = "read-only" // otherwise it changes the workspace without asking
+	a.Env["NO_BROWSER"] = "1"                 // never open a login page from a background run
+	if path := l.Config.Backends["codex"].Executable; path != "" {
+		a.Env["CODEX_PATH"] = path
+	}
+	return l.script(a, "codex", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+}
+
+func (codex) session(l *Layer, s execution.Session, servers []MCPServer) ([]string, error) {
+	if err := writeCodexConfig(l.Home); err != nil {
+		return nil, err
+	}
+	return []string{"CODEX_CONFIG=" + codexConfig(s.Workspace, servers)}, nil
+}
+
+func (codex) program(l *Layer) []string {
+	return []string{modulePath(l.Home, "codex", ".bin", "codex")}
+}
+
+func (codex) login() login {
+	return login{known: true, args: []string{"login"}, device: "--device-auth", logout: []string{"logout"}, file: CodexLogin,
+		env: func(l *Layer) ([]string, error) {
+			return []string{"CODEX_HOME=" + codexHome(l.Home)}, writeCodexConfig(l.Home)
+		}}
+}
+
+func codexHome(h home.Home) string { return filepath.Join(h.BackendsDir(), "codex") }
+
+// writeCodexConfig makes Codex keep its login in a file, not in the Keychain,
+// where it could not be moved to another machine.
+func writeCodexConfig(h home.Home) error {
+	path := filepath.Join(codexHome(h), "config.toml")
+	if isFile(path) {
+		return nil // Codex keeps settings of its own there
+	}
+	if err := os.MkdirAll(codexHome(h), 0o700); err != nil {
+		return err
+	}
+	return home.WriteFile(path, []byte("cli_auth_credentials_store = \"file\"\n"), 0o600)
+}
+
+// codexConfig turns Codex's own memory off and approves our tools, whose
+// approval requests carry no tool name that could be matched. The adapter would
+// trust a workspace it does not know, and so the project's own Codex settings.
+func codexConfig(workspace string, servers []MCPServer) string {
+	settings := map[string]any{}
+	for _, s := range servers {
+		tools := map[string]any{}
+		for _, tool := range s.Tools {
+			tools[tool] = map[string]string{"approval_mode": "approve"}
+		}
+		settings[s.Name] = map[string]any{"tools": tools, "tool_timeout_sec": toolTimeout.Seconds()}
+	}
+	cfg := map[string]any{
+		"features": map[string]bool{"memories": false},
+		"memories": map[string]bool{"generate_memories": false, "use_memories": false},
+		"projects": map[string]any{workspace: map[string]string{"trust_level": "untrusted"}},
+	}
+	if len(settings) > 0 {
+		cfg["mcp_servers"] = settings
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		panic(err) // only strings, numbers and bools
+	}
+	return string(data)
+}

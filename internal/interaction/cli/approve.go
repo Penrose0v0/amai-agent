@@ -14,17 +14,10 @@ import (
 	"amai-agent/internal/orchestration"
 )
 
-// approver asks the person at the terminal about actions, and remembers what
-// they allowed for the rest of the session. That is kept in memory only: a
-// session continued later, or on another machine, asks again.
+// approver asks the person at the terminal about actions.
 type approver struct {
-	rl      *readline.Instance
-	out     *printer
-	granted map[string]bool
-}
-
-func newApprover(rl *readline.Instance, out *printer) *approver {
-	return &approver{rl: rl, out: out, granted: map[string]bool{}}
+	rl  *readline.Instance
+	out *printer
 }
 
 // canAsk reports whether somebody can see a question and answer it.
@@ -33,12 +26,8 @@ func canAsk() bool {
 }
 
 // approve asks about one action. Ctrl-C refuses it and calls stop to end the turn.
-func (a *approver) approve(ctx context.Context, p execution.Permission, stop func()) bool {
+func (a *approver) approve(ctx context.Context, p execution.Permission, stop func()) orchestration.Decision {
 	a.out.end()
-	if p.Grant != "" && a.granted[p.Grant] {
-		a.out.note("✓ allowed earlier: " + p.Title)
-		return true
-	}
 	fmt.Fprintf(a.out.notes, "\n? %s\n", execution.Visible(p.Title))
 	for line := range strings.Lines(execution.VisibleLines(p.Detail)) {
 		fmt.Fprintf(a.out.notes, "%s  %s%s\n", a.out.dim, strings.TrimSuffix(line, "\n"), a.out.reset)
@@ -58,25 +47,24 @@ func (a *approver) approve(ctx context.Context, p execution.Permission, stop fun
 	for {
 		answer, err := a.rl.ReadLineWithConfig(cfg)
 		if ctx.Err() != nil {
-			return false
+			return orchestration.Deny
 		}
 		if errors.Is(err, readline.ErrInterrupt) {
 			stop()
-			return false
+			return orchestration.Deny
 		}
 		if err != nil {
-			return false
+			return orchestration.Deny
 		}
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "y", "yes":
-			return true
+			return orchestration.AllowOnce
 		case "s", "session":
 			if p.Grant != "" {
-				a.granted[p.Grant] = true
-				return true
+				return orchestration.AllowSession
 			}
 		case "n", "no":
-			return false
+			return orchestration.Deny
 		}
 	}
 }
@@ -86,7 +74,10 @@ func (a *approver) approve(ctx context.Context, p execution.Permission, stop fun
 func (a *approver) watch(ctx context.Context, turn func(context.Context, orchestration.TurnOptions) error) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	return turn(ctx, orchestration.TurnOptions{Emit: a.out.event, Approve: func(ctx context.Context, p execution.Permission) bool {
+	return turn(ctx, orchestration.TurnOptions{Emit: a.out.event, Approve: func(ctx context.Context, p execution.Permission) orchestration.Decision {
 		return a.approve(ctx, p, stop)
+	}, Reused: func(p execution.Permission) {
+		a.out.end()
+		a.out.note("✓ allowed earlier: " + p.Title)
 	}})
 }

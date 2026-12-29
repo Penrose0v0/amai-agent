@@ -122,7 +122,7 @@ func (ch *chat) loop(ctx context.Context) error {
 		return err
 	}
 	defer rl.Close()
-	ch.ask = newApprover(rl, ch.out)
+	ch.ask = &approver{rl: rl, out: ch.out}
 	ch.banner()
 	defer func() { ch.leave(ctx) }()
 	for {
@@ -257,7 +257,7 @@ func (ch *chat) command(ctx context.Context, line string) (done, handled bool, e
 			return false, true, err
 		}
 		ch.s.Permissions = arg
-		clear(ch.ask.granted)
+		ch.Forget(ch.s.ID)
 		err = ch.Store.UpdateSession(ctx, ch.s)
 		ch.banner()
 	case "/memory":
@@ -295,8 +295,8 @@ func (ch *chat) command(ctx context.Context, line string) (done, handled bool, e
 			return false, true, err
 		}
 		ch.leave(ctx)
+		ch.Forget(ch.s.ID)
 		ch.s = next
-		clear(ch.ask.granted)
 		ch.banner()
 	default:
 		return false, false, nil

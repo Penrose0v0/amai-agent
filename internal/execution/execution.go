@@ -98,7 +98,8 @@ type Layer interface {
 	// it returns ErrContextLost without letting the turn run against an empty
 	// context.
 	Prompt(ctx context.Context, s Session, t Turn) (Result, error)
-	// Exec runs one prompt in a throwaway session with no tools approved.
+	// Exec runs one prompt in a throwaway session with no tools approved, on a
+	// small model unless the session names one.
 	Exec(ctx context.Context, s Session, text string) (Result, error)
 }
 
@@ -120,10 +121,17 @@ const (
 
 // Dialog is how a login reaches the person who logs in.
 type Dialog struct {
-	// Open asks them to open a page, and to enter the code there if there is one.
-	Open func(page, code string)
+	// Open asks them to open a page.
+	Open func(LoginPage)
 	// Code waits for the code that the page may show in the end.
 	Code func(context.Context) (string, error)
+}
+
+// LoginPage is where a person logs in.
+type LoginPage struct {
+	URL   string
+	Code  string // to be entered there, if any
+	Paste bool   // the page may show a code to be passed to Dialog.Code
 }
 
 var (

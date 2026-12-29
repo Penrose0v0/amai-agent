@@ -57,7 +57,7 @@ func TestSignIn(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		err = l.SignIn(ctx, backend, here, execution.Dialog{
-			Open: func(p, c string) { page, shown = p, c },
+			Open: func(p execution.LoginPage) { page, shown = p.URL, p.Code },
 			Code: func(context.Context) (string, error) { return code, nil },
 		})
 		return page, shown, err
@@ -108,7 +108,7 @@ func TestSignInCanBeAbandoned(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() {
 		ended <- l.SignIn(ctx, "claude", false, execution.Dialog{
-			Open: func(string, string) { cancel() },
+			Open: func(execution.LoginPage) { cancel() },
 			Code: func(ctx context.Context) (string, error) { <-ctx.Done(); return "", ctx.Err() },
 		})
 	}()

@@ -23,9 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
-
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
 	"amai-agent/internal/execution/state/memory"
@@ -87,7 +84,7 @@ func (v *Server) Serve(ctx context.Context, local net.Listener, remote func(cont
 	if err != nil {
 		return err
 	}
-	s := &api{Server: v, token: token, fingerprint: fingerprint, turns: newTurns(ctx, v.Agent),
+	s := &api{Server: v, token: token, fingerprint: fingerprint, hub: orchestration.NewHub(ctx, v.Agent),
 		// After the answer is out.
 		restart: func() { time.AfterFunc(200*time.Millisecond, func() { cancel(ErrRestart) }) },
 		pairing: &pairing{fingerprint: raw, clients: Clients{v.Agent.Home}, show: v.ShowCode}}
@@ -120,10 +117,10 @@ func (v *Server) Serve(ctx context.Context, local net.Listener, remote func(cont
 			}
 		})
 	}
-	wg.Go(func() { s.remember(ctx, time.Minute, 10*time.Minute) })
+	wg.Go(func() { s.Agent.ExtractIdle(ctx, Origin, time.Minute, 10*time.Minute) })
 	<-ctx.Done()
 	wg.Wait()
-	s.turns.close()
+	s.hub.Close()
 	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
 		return cause
 	}
@@ -133,50 +130,11 @@ func (v *Server) Serve(ctx context.Context, local net.Listener, remote func(cont
 // Origin marks the sessions that clients create.
 const Origin = "api"
 
-// remember looks through conversations for something worth keeping once nobody
-// has added to them for a while: unlike a chat in a terminal, they have no end.
-func (s *api) remember(ctx context.Context, every, idle time.Duration) {
-	if !s.Agent.Config.Memory.AutoExtract {
-		return
-	}
-	tried := map[string]time.Time{} // when a session was last used, as of our attempt
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(every):
-		}
-		now := time.Now()
-		list, err := s.Agent.Store.Finished(ctx, Origin, now.Add(-24*time.Hour), now.Add(-idle))
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			slog.Error("look for finished sessions", "error", err)
-			continue
-		}
-		for _, v := range list {
-			if tried[v.ID].Equal(v.UpdatedAt) {
-				continue // it failed, or there was too little to go by
-			}
-			tried[v.ID] = v.UpdatedAt
-			limited, done := context.WithTimeout(ctx, 3*time.Minute)
-			saved, err := s.Agent.Extract(limited, v.ID)
-			done()
-			if err != nil {
-				slog.Warn("no memories saved", "session", v.ID, "error", err)
-			} else if len(saved) > 0 {
-				slog.Info("memories saved", "session", v.ID, "count", len(saved))
-			}
-		}
-	}
-}
-
 type api struct {
 	*Server
 	token       string // of clients on this machine
 	fingerprint string
-	turns       *turns
+	hub         *orchestration.Hub
 	pairing     *pairing
 	restart     func()
 }
@@ -256,6 +214,7 @@ var problems = []struct {
 	{store.ErrNotFound, "not_found", http.StatusNotFound},
 	{orchestration.ErrBusy, "busy", http.StatusConflict},
 	{errBadRequest, "bad_request", http.StatusBadRequest},
+	{orchestration.ErrNoPrompt, "bad_request", http.StatusBadRequest},
 	{errPairingBusy, "busy", http.StatusTooManyRequests},
 	{errPairingClosed, "closed", http.StatusGone},
 	{execution.ErrTimeout, "timeout", http.StatusGatewayTimeout},
@@ -331,7 +290,6 @@ func (s *api) deleteSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	s.turns.forget(v.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -376,81 +334,22 @@ func (s *api) turn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Session = r.PathValue("id")
-	t, err := s.turns.start(in)
+	t, err := s.hub.Start(in.turn())
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	select {
-	case <-t.done:
+	case <-t.Done:
 	case <-r.Context().Done():
-		t.cancel()
+		t.Cancel()
 		return
 	}
-	if t.err != nil {
-		fail(w, t.err)
+	if t.Err != nil {
+		fail(w, t.Err)
 		return
 	}
-	reply(w, http.StatusOK, t.reply)
-}
-
-// stream is how an interactive client stays in touch. It is told everything
-// that happens in all sessions, from where the running turns are now, and can
-// start and cancel turns and answer questions. Turns go on without it.
-func (s *api) stream(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, nil) // rejects cross-origin browsers
-	if err != nil {
-		return // Accept has already replied
-	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(maxPrompt)
-	ctx, cancel := context.WithCancel(r.Context())
-	c := &client{out: make(chan any, 256), drop: cancel}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer cancel()
-	s.turns.join(c, func(running map[string][]event) any {
-		return map[string]any{"type": "hello", "version": s.Version, "machine": s.Machine, "running": running}
-	})
-	defer s.turns.leave(c)
-	wg.Go(func() {
-		defer cancel()
-		ping := time.NewTicker(pingEvery)
-		defer ping.Stop()
-		for err := error(nil); err == nil; {
-			var do func(context.Context) error
-			select {
-			case <-ctx.Done():
-				return
-			case v := <-c.out:
-				do = func(ctx context.Context) error { return wsjson.Write(ctx, conn, v) }
-			case <-ping.C: // also how we learn that a sleeping client is gone
-				do = conn.Ping
-			}
-			if !s.authorized(r, r.TLS != nil) {
-				return // removed in the meantime
-			}
-			limited, done := context.WithTimeout(ctx, writeTimeout)
-			err = do(limited)
-			done()
-		}
-	})
-	for {
-		var in request
-		if err := wsjson.Read(ctx, conn, &in); err != nil || !s.authorized(r, r.TLS != nil) {
-			return
-		}
-		switch {
-		case in.Approval != "":
-			s.turns.decide(in.Approval, in.Answer)
-		case in.Cancel:
-			s.turns.cancel(in.Session)
-		default:
-			if _, err := s.turns.start(in); err != nil {
-				c.send(event{Type: eventRejected, Session: in.Session, Error: problemOf(err)})
-			}
-		}
-	}
+	reply(w, http.StatusOK, t.Reply)
 }
 
 func (s *api) memory(w http.ResponseWriter, r *http.Request) {

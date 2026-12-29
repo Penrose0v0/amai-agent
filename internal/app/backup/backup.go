@@ -51,12 +51,21 @@ type Manifest struct {
 	Skipped   []string  `json:"skipped,omitempty"` // symlinks and special files
 }
 
+// Login is a backend's login in an archive.
+type Login struct {
+	Backend string
+	Moved   bool // it does not work where it came from any more
+}
+
 // Logins returns the logins in the archive.
-func (m Manifest) Logins() []string {
-	var out []string
+func (m Manifest) Logins() []Login {
+	var out []Login
 	for _, f := range m.Files {
-		if slices.Contains(secrets, f.Path) {
-			out = append(out, f.Path)
+		switch f.Path {
+		case acpx.ClaudeToken:
+			out = append(out, Login{Backend: "claude"})
+		case acpx.CodexLogin:
+			out = append(out, Login{Backend: "codex", Moved: true})
 		}
 	}
 	return out

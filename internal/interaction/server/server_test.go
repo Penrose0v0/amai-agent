@@ -72,7 +72,7 @@ func (fakeBackends) Install(_ context.Context, backend string, log io.Writer) er
 }
 
 func (fakeBackends) SignIn(ctx context.Context, _ string, here bool, d execution.Dialog) error {
-	d.Open("https://login.example/page", "")
+	d.Open(execution.LoginPage{URL: "https://login.example/page", Paste: true})
 	if code, err := d.Code(ctx); err != nil || code != "the code" || here {
 		return errors.New("wrong code")
 	}
@@ -345,7 +345,7 @@ func (f *fixture) open(id string) int {
 	c, n := f.dial(), 0
 	defer c.CloseNow()
 	for _, e := range c.running[id] {
-		if e.Type == eventApproval {
+		if e.Type == orchestration.EventApproval {
 			n++
 		}
 	}
@@ -462,7 +462,7 @@ func TestPairing(t *testing.T) {
 	}
 	mine := f.dial()
 	mine.say(map[string]any{"session": id, "prompt": "hello"})
-	mine.expect(eventStarted)
+	mine.expect(orchestration.EventStarted)
 	listening.expectEnd()
 
 	// Refused on this machine; three wrong codes; too many requests.
@@ -610,10 +610,9 @@ func TestFinishedConversationsAreRemembered(t *testing.T) {
 	if _, err := f.agent.Turn(t.Context(), id, "my cat is called Mochi and she likes to sleep", orchestration.TurnOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	s := &api{Server: &Server{Agent: f.agent}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go s.remember(ctx, 10*time.Millisecond, -time.Second)
+	go f.agent.ExtractIdle(ctx, Origin, 10*time.Millisecond, -time.Second)
 	select {
 	case text := <-f.layer.execs:
 		if !strings.Contains(text, "Mochi") {

@@ -19,7 +19,7 @@ func TestOwnLogins(t *testing.T) {
 	}
 	l := &Layer{Home: h}
 	s := execution.Session{Backend: "claude", Workspace: "/w"}
-	if env, err := l.sessionEnv(s, nil); err != nil || env != nil {
+	if env, err := adapterFor(s.Backend).session(l, s, nil); err != nil || env != nil {
 		t.Fatalf("%v, %v", env, err)
 	}
 	for _, bad := range []string{"", "sk-ant-api03-" + strings.Repeat("a", 40), "sk-ant-oat01-" + strings.Repeat("a", 60), "Token: x"} {
@@ -31,7 +31,7 @@ func TestOwnLogins(t *testing.T) {
 	if err := SaveClaudeToken(h, " "+token[:30]+"\n"+token[30:]+"\n"); err != nil { // as a terminal wraps it
 		t.Fatal(err)
 	}
-	if env, err := l.sessionEnv(s, nil); err != nil || !slices.Equal(env, []string{"CLAUDE_CODE_OAUTH_TOKEN=" + token}) {
+	if env, err := adapterFor(s.Backend).session(l, s, nil); err != nil || !slices.Equal(env, []string{"CLAUDE_CODE_OAUTH_TOKEN=" + token}) {
 		t.Fatalf("%v", err)
 	}
 	if info, err := os.Stat(filepath.Join(h.Root, ClaudeToken)); err != nil || info.Mode().Perm() != 0o600 {
@@ -48,7 +48,7 @@ func TestOwnLogins(t *testing.T) {
 func TestCodexIsManaged(t *testing.T) {
 	h := home.Home{Root: t.TempDir()}
 	l := &Layer{Home: h}
-	env, err := l.sessionEnv(execution.Session{Backend: "codex", Workspace: "/w"}, nil)
+	env, err := codex{}.session(l, execution.Session{Backend: "codex", Workspace: "/w"}, nil)
 	if err != nil || len(env) != 1 {
 		t.Fatalf("%v, %v", env, err)
 	}
@@ -90,7 +90,7 @@ func TestManagedClaude(t *testing.T) {
 		}
 		return m
 	}
-	m := parse(managed(line()))
+	m := parse(claude{}.opening(line()))
 	o := m.Params.Meta.ClaudeCode.Options
 	if sources, ok := o["settingSources"].([]any); !ok || len(sources) != 0 || o["strictMcpConfig"] != true || o["permissionMode"] != "default" {
 		t.Errorf("%v", o)
@@ -101,10 +101,10 @@ func TestManagedClaude(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if m := parse(managed(line())); !strings.Contains(m.Params.Meta.SystemPrompt.Append, "in CLAUDE.md.") {
+	if m := parse(claude{}.opening(line())); !strings.Contains(m.Params.Meta.SystemPrompt.Append, "in CLAUDE.md.") {
 		t.Errorf("%+v", m)
 	}
-	if got := string(managed([]byte("not json\n"))); got != "not json\n" {
+	if got := string(claude{}.opening([]byte("not json\n"))); got != "not json\n" {
 		t.Errorf("%q", got)
 	}
 }

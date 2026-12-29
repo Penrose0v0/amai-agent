@@ -37,9 +37,6 @@ const (
 	minNodeMinor = 13
 )
 
-// Backends that this package can install itself.
-var Backends = []string{"claude", "codex", "pi"}
-
 // located records tools found during setup. Background services do not get the
 // user's shell PATH, so what setup finds must be remembered.
 type located struct {

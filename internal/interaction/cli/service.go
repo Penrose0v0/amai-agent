@@ -17,44 +17,14 @@ import (
 
 	"amai-agent/internal/app/backup"
 	"amai-agent/internal/app/home"
-	"amai-agent/internal/execution"
-	"amai-agent/internal/execution/acpx"
 	"amai-agent/internal/execution/capability/mcp"
 	"amai-agent/internal/execution/state/store"
 	"amai-agent/internal/interaction/server"
-	"amai-agent/internal/orchestration"
 	"amai-agent/internal/orchestration/scheduler"
 )
 
 func (a *app) scheduler() *scheduler.Scheduler {
-	return &scheduler.Scheduler{Home: a.Home, Store: a.Store, Run: a.runJob}
-}
-
-func (a *app) runJob(ctx context.Context, j store.Job) (string, string, error) {
-	id := j.SessionID
-	if id == "" {
-		s, err := a.NewSession(ctx, orchestration.Options{Workspace: j.Workspace, Backend: j.Backend, Model: j.Model, Permissions: j.Permissions, Origin: "job"})
-		if err != nil {
-			return "", "", err
-		}
-		id = s.ID
-	}
-	// The job's own permissions apply even when it continues a session in which
-	// somebody allowed more, and nobody is there to ask.
-	var refused []string
-	m, err := a.Turn(ctx, id, j.Prompt, orchestration.TurnOptions{Permissions: j.Permissions, Emit: func(e execution.Event) {
-		if e.Type == execution.EventDenied {
-			refused = append(refused, e.Text)
-		}
-	}})
-	if err == nil && m.Status != store.Complete {
-		err = errors.New("the turn was interrupted")
-	}
-	text := m.Text
-	if len(refused) > 0 {
-		text = fmt.Sprintf("[refused: %s] %s", strings.Join(refused, "; "), text)
-	}
-	return id, text, err
+	return &scheduler.Scheduler{Home: a.Home, Store: a.Store, Run: a.RunJob}
 }
 
 // lockService makes sure that `serve` is not running for this data root.
@@ -89,7 +59,7 @@ func (a *app) serveCommand() *cobra.Command {
 				return err
 			}
 			slog.Info("starting over with new settings")
-			a.close()
+			a.Close()
 			if err := a.open(); err != nil {
 				return err
 			}
@@ -142,7 +112,7 @@ func (a *app) serve(ctx context.Context, listen string) error {
 	defer cancel(nil)
 	var wg sync.WaitGroup
 	if local != nil || remote != nil {
-		srv := &server.Server{Agent: a.Agent, Backends: a.layer, Version: a.version, Machine: machineName()}
+		srv := &server.Server{Agent: a.Agent, Backends: a.Backends, Version: a.version, Machine: machineName()}
 		if s, err := newLaunchAgent(a.Home); err == nil && os.Getenv("XPC_SERVICE_NAME") == s.label {
 			srv.ShowCode = showCode
 		}
@@ -367,13 +337,12 @@ func (a *app) backupCommand() *cobra.Command {
 		for _, p := range m.Skipped {
 			fmt.Fprintf(c.ErrOrStderr(), "skipped (not a regular file): %s\n", p)
 		}
-		for _, name := range m.Logins() {
-			switch name {
-			case acpx.ClaudeToken:
-				fmt.Fprintln(c.OutOrStdout(), "encrypted, with the login of claude, which also keeps working here")
-			case acpx.CodexLogin:
-				fmt.Fprintln(c.OutOrStdout(), "encrypted, with the login of codex, which was removed here: only one machine can use it")
+		for _, l := range m.Logins() {
+			what := "which also keeps working here"
+			if l.Moved {
+				what = "which was removed here: only one machine can use it"
 			}
+			fmt.Fprintf(c.OutOrStdout(), "encrypted, with the login of %s, %s\n", l.Backend, what)
 		}
 		return nil
 	})}
@@ -464,18 +433,11 @@ func (a *app) doctorCommand() *cobra.Command {
 			_, err = a.Memory.Search(c.Context(), "doctor", 1)
 		}
 		report("memory", err, fmt.Sprintf("%d entries", len(entries)))
-		names := acpx.Backends
-		for name := range a.Config.Backends {
-			if len(a.Config.Backends[name].Argv) > 0 {
-				names = append(names[:len(names):len(names)], name)
-			}
-		}
-		for _, name := range names {
-			if err := a.layer.Available(name); err != nil && name != a.Config.DefaultBackend {
-				fmt.Fprintf(w, "- %-10s not installed (amai-agent setup %s)\n", name, name)
-				continue
+		for _, b := range a.Backends.State() {
+			if err := a.Backends.Available(b.Name); err != nil && b.Name != a.Config.DefaultBackend {
+				fmt.Fprintf(w, "- %-10s not installed (amai-agent setup %s)\n", b.Name, b.Name)
 			} else {
-				report(name, err, a.layer.LoginState(name))
+				report(b.Name, err, a.Backends.LoginState(b.Name))
 			}
 		}
 		sessions, err := a.Store.Sessions(c.Context(), 100000)

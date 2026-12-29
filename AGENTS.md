@@ -6,8 +6,8 @@ Amai Agent 在 Claude Code、Codex、Pi 之上提供会话、记忆、定时任�
 
 ```sh
 make check test    # 每次改动后
-make e2e           # 改动 orchestrator、execution、cli、server、backup 后；约 20 秒，不需要账号
-go test ./internal/memory -run TestSearch
+make e2e           # 改动 orchestration、execution、interaction、app 后；约 20 秒，不需要账号
+go test ./internal/execution/state/memory -run TestSearch
 # 真实 Claude 加临时的真实 Amai Hub，约 9 次调用；需要安装 Amai
 AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaude ./e2e
 ```
@@ -16,23 +16,23 @@ AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaud
 
 ## 结构
 
-| 包 | 职责 |
+三个系统，加上组装：
+
+| 包（`internal/` 下） | 职责 |
 |---|---|
-| `internal/cli` | 命令与聊天界面 |
-| `internal/server` | HTTP / WebSocket |
-| `internal/orchestrator` | 一轮对话：拼上下文、调用执行层、换后端交接、提取记忆 |
-| `internal/execution` | 执行层接口；`acpx` 是唯一实现，也是唯一知道各后端差异的地方 |
-| `internal/store` | SQLite：会话、消息、任务 |
-| `internal/memory` | Markdown 记忆与检索索引 |
-| `internal/mcpserver` | 提供给后端的记忆工具 |
-| `internal/scheduler` | 定时任务 |
-| `internal/backup` | 备份、校验、恢复；含登录时加密 |
-| `internal/amai` | 可选的 Amai 连接 |
-| `internal/home` | 数据目录、配置、可移植路径 |
+| `interaction/cli` | 命令与聊天界面 |
+| `interaction/server` | HTTP / WebSocket，把 Hub 的事件翻译成协议 |
+| `orchestration` | 一轮对话（拼上下文、换后端交接、提取记忆）、并发的轮次与旁观者（`Hub`）、本次会话的授权、执行定时任务 |
+| `orchestration/scheduler` | 什么时候执行哪个定时任务 |
+| `execution` | 执行层接口；`acpx` 是唯一实现，后端差异只在其中的 `claude.go`、`codex.go`、`pi.go` |
+| `execution/capability` | 提供给后端的能力：`mcp` |
+| `execution/state` | `store`（SQLite：会话、消息、任务）和 `memory`（Markdown 记忆与检索索引） |
+| `app` | 组装；唯一选择执行层实现的地方 |
+| `app/home`、`app/backup` | 数据目录、配置、可移植路径；备份、校验、恢复 |
 | `cmd/mock-acp` | 测试用的确定性 ACP Agent |
 | `eval` | 记忆评测，不随产品发布；改动记忆或注入内容前后各跑一次，见 `docs/benchmark.md` |
 
-依赖方向：`cli`、`server` → `orchestrator` → `execution`、`store`、`memory` → `home`。
+依赖方向：`interaction` → `app`（打开数据目录）、`orchestration` → `execution` → `app/home`。`internal/app/layout_test.go` 检查。新的交互入口（ACP、Discord、WebUI）是 `interaction` 下的一个包，通过 `Hub` 工作。
 
 ## 不变量
 

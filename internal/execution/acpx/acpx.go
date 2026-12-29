@@ -47,117 +47,6 @@ type Layer struct {
 
 var _ execution.Layer = (*Layer)(nil)
 
-type agent struct {
-	Argv []string          `json:"argv"`
-	Env  map[string]string `json:"env"`
-}
-
-// agentFor builds the launch command and environment of a backend. This is the
-// only place that knows how individual backends differ.
-//
-// The result is written to disk. What differs between sessions or is secret
-// goes into sessionEnv.
-func (l *Layer) agentFor(backend string) (agent, error) {
-	h, cfg, loc := l.Home, l.Config.Backends[backend], loadLocated(l.Home)
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return agent{}, err
-	}
-	a := agent{Env: map[string]string{
-		"HOME": userHome,
-		"PATH": filepath.Dir(loc.Node) + string(os.PathListSeparator) + os.Getenv("PATH"),
-	}}
-	script := func(path string) error {
-		if !isFile(path) || !isFile(loc.Node) {
-			return notInstalled(backend)
-		}
-		a.Argv = []string{loc.Node, path}
-		return nil
-	}
-	switch {
-	case len(cfg.Argv) > 0:
-		a.Argv = cfg.Argv
-	case backend == "claude":
-		err = script(modulePath(h, "claude", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js"))
-		a.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
-		if a.Env["CLAUDE_CODE_EXECUTABLE"] = l.program("claude"); a.Env["CLAUDE_CODE_EXECUTABLE"] == "" {
-			err = notInstalled("claude")
-		}
-	case backend == "codex":
-		err = script(modulePath(h, "codex", "@agentclientprotocol", "codex-acp", "dist", "index.js"))
-		a.Env["CODEX_HOME"] = codexHome(h)
-		a.Env["INITIAL_AGENT_MODE"] = "read-only" // otherwise it changes the workspace without asking
-		a.Env["NO_BROWSER"] = "1"                 // never open a login page from a background run
-		if cfg.Executable != "" {
-			a.Env["CODEX_PATH"] = cfg.Executable
-		}
-	case backend == "pi":
-		err = script(modulePath(h, "pi", "pi-acp", "dist", "index.js"))
-		a.Env["PI_CODING_AGENT_DIR"] = l.piDir()
-		a.Env["PI_SKIP_VERSION_CHECK"] = "1"
-		// The adapter keeps files in ~/.pi whatever PI_CODING_AGENT_DIR says, so
-		// it gets another HOME, and a wrapper gives Pi the real one back.
-		a.Env["HOME"] = l.piDir()
-		a.Env["PI_ACP_PI_COMMAND"] = l.piWrapper()
-	default:
-		return a, fmt.Errorf("unknown backend %q", backend)
-	}
-	maps.Copy(a.Env, cfg.Env)
-	return a, err
-}
-
-// sessionEnv is the environment ACPX hands on from us to the agent.
-func (l *Layer) sessionEnv(s execution.Session, servers []MCPServer) ([]string, error) {
-	switch s.Backend {
-	case "claude":
-		token, err := claudeToken(l.Home)
-		if err != nil || token == "" {
-			return nil, err
-		}
-		return []string{"CLAUDE_CODE_OAUTH_TOKEN=" + token}, nil
-	case "codex":
-		if err := writeCodexConfig(l.Home); err != nil {
-			return nil, err
-		}
-		return []string{"CODEX_CONFIG=" + codexConfig(s.Workspace, servers)}, nil
-	}
-	return nil, nil
-}
-
-// program is the backend's own command line, or "" if there is none.
-func (l *Layer) program(backend string) string {
-	paths := []string{l.Config.Backends[backend].Executable}
-	switch backend {
-	case "claude":
-		bundled, _ := filepath.Glob(modulePath(l.Home, "claude", "@anthropic-ai", "claude-agent-sdk-*", "claude"))
-		paths = append(append(paths, loadLocated(l.Home).Claude), bundled...)
-	default:
-		paths = append(paths, modulePath(l.Home, backend, ".bin", backend))
-	}
-	for _, path := range paths {
-		if isFile(path) {
-			return path
-		}
-	}
-	return ""
-}
-
-func (l *Layer) piWrapper() string { return filepath.Join(l.piDir(), "pi.sh") }
-
-func (l *Layer) writePiWrapper() error {
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-	if err := os.MkdirAll(l.piDir(), 0o700); err != nil {
-		return err
-	}
-	return home.WriteFile(l.piWrapper(), []byte("#!/bin/sh\nHOME="+quote(userHome)+" exec "+quote(l.program("pi"))+" \"$@\"\n"), 0o700)
-}
-
-func (l *Layer) piDir() string { return filepath.Join(l.Home.BackendsDir(), "pi") }
-
 // acpxHome is ACPX's HOME. ACPX reads the agent's environment from its
 // configuration there, so uses with different environments need different homes.
 func (l *Layer) acpxHome(backend string, withTools bool) string {
@@ -170,33 +59,6 @@ func (l *Layer) acpxHome(backend string, withTools bool) string {
 // toolTimeout is how long a tool may take. Some wait until the user approves
 // what they are asked to do on another device, and then for a command there.
 const toolTimeout = 15 * time.Minute
-
-// codexConfig turns Codex's own memory off and approves our tools, whose
-// approval requests carry no tool name that could be matched. The adapter would
-// trust a workspace it does not know, and so the project's own Codex settings.
-func codexConfig(workspace string, servers []MCPServer) string {
-	settings := map[string]any{}
-	for _, s := range servers {
-		tools := map[string]any{}
-		for _, tool := range s.Tools {
-			tools[tool] = map[string]string{"approval_mode": "approve"}
-		}
-		settings[s.Name] = map[string]any{"tools": tools, "tool_timeout_sec": toolTimeout.Seconds()}
-	}
-	cfg := map[string]any{
-		"features": map[string]bool{"memories": false},
-		"memories": map[string]bool{"generate_memories": false, "use_memories": false},
-		"projects": map[string]any{workspace: map[string]string{"trust_level": "untrusted"}},
-	}
-	if len(settings) > 0 {
-		cfg["mcp_servers"] = settings
-	}
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		panic(err) // only strings, numbers and bools
-	}
-	return string(data)
-}
 
 // Available reports whether a backend can be started on this machine.
 func (l *Layer) Available(backend string) error {
@@ -223,7 +85,7 @@ func (l *Layer) prepare(s execution.Session, withTools bool) (args, env []string
 	if err != nil {
 		return nil, nil, err
 	}
-	if env, err = l.sessionEnv(s, servers); err != nil {
+	if env, err = adapterFor(s.Backend).session(l, s, servers); err != nil {
 		return nil, nil, err
 	}
 	kind := s.Backend
@@ -241,22 +103,12 @@ func (l *Layer) prepare(s execution.Session, withTools bool) (args, env []string
 	if model := s.Model; model != "" {
 		args = append(args, "--model", model)
 	}
-	if s.Backend == "pi" {
-		if err := l.writePiWrapper(); err != nil {
-			return nil, nil, err
-		}
-	}
 	if !withTools {
 		return append(args, "--deny-all", s.Backend), env, nil
 	}
 	mcpFile := filepath.Join(l.Home.BackendsDir(), "mcp", s.Name+"-"+s.Backend+".json")
 	if err := writeJSON(mcpFile, map[string]any{"mcpServers": acpServers(servers)}); err != nil {
 		return nil, nil, err
-	}
-	if s.Backend == "pi" { // its adapter ignores ACP's server list
-		if err := writeJSON(filepath.Join(l.piDir(), "mcp.json"), map[string]any{"mcpServers": piServers(servers)}); err != nil {
-			return nil, nil, err
-		}
 	}
 	mode, _, err := home.SplitPermissions(s.Permissions)
 	if err != nil {
@@ -278,16 +130,6 @@ func acpServers(servers []MCPServer) []map[string]any {
 	out := []map[string]any{}
 	for _, s := range servers {
 		out = append(out, map[string]any{"name": s.Name, "type": "stdio", "command": s.Command[0], "args": s.Command[1:], "env": pairs(s.Env)})
-	}
-	return out
-}
-
-func piServers(servers []MCPServer) map[string]any {
-	out := map[string]any{}
-	for _, s := range servers {
-		// Shared by all Pi sessions, so nothing session-specific may go in; the
-		// memory server falls back to its working directory for the scope.
-		out[s.Name] = map[string]any{"command": s.Command[0], "args": s.Command[1:], "exposure": "direct"}
 	}
 	return out
 }
@@ -391,6 +233,9 @@ func promptInput(t execution.Turn, turn string) string {
 }
 
 func (l *Layer) Exec(ctx context.Context, s execution.Session, text string) (execution.Result, error) {
+	if s.Model == "" {
+		s.Model = adapterFor(s.Backend).smallModel()
+	}
 	args, env, err := l.prepare(s, false)
 	if err != nil {
 		return execution.Result{}, err

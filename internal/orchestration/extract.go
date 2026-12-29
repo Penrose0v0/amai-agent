@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"amai-agent/internal/app/home"
@@ -89,9 +90,6 @@ func (a *Agent) Extract(ctx context.Context, sessionID string) ([]memory.Entry, 
 	if a.Config.Memory.ExtractBackend != "" {
 		backend = a.Config.Memory.ExtractBackend
 	}
-	if model == "" && backend == "claude" {
-		model = "haiku"
-	}
 	// An empty directory: the project's own instructions have no say here.
 	dir := filepath.Join(a.Home.CacheDir(), "extract")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -125,6 +123,45 @@ func (a *Agent) Extract(ctx context.Context, sessionID string) ([]memory.Entry, 
 		}
 	}
 	return saved, a.Store.SetExtracted(ctx, s.ID, last)
+}
+
+// ExtractIdle looks through conversations for something worth keeping once nobody
+// has added to them for a while: unlike a chat in a terminal, they have no end.
+func (a *Agent) ExtractIdle(ctx context.Context, origin string, every, idle time.Duration) {
+	if !a.Config.Memory.AutoExtract {
+		return
+	}
+	tried := map[string]time.Time{} // when a session was last used, as of our attempt
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		now := time.Now()
+		list, err := a.Store.Finished(ctx, origin, now.Add(-24*time.Hour), now.Add(-idle))
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Error("look for finished sessions", "error", err)
+			continue
+		}
+		for _, v := range list {
+			if tried[v.ID].Equal(v.UpdatedAt) {
+				continue // it failed, or there was too little to go by
+			}
+			tried[v.ID] = v.UpdatedAt
+			limited, done := context.WithTimeout(ctx, 3*time.Minute)
+			saved, err := a.Extract(limited, v.ID)
+			done()
+			if err != nil {
+				slog.Warn("no memories saved", "session", v.ID, "error", err)
+			} else if len(saved) > 0 {
+				slog.Info("memories saved", "session", v.ID, "count", len(saved))
+			}
+		}
+	}
 }
 
 type extracted struct {

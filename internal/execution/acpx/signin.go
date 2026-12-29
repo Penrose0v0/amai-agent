@@ -27,12 +27,13 @@ var (
 // and not at a terminal. here says that the client is on this machine, where
 // the backend can open the browser and hear from it by itself.
 func (l *Layer) SignIn(ctx context.Context, backend string, here bool, d execution.Dialog) error {
-	if backend == "pi" {
-		return errors.New("pi can only be logged in to from its own interface: run `amai-agent login pi` on that machine")
+	in := adapterFor(backend).login()
+	if in.manual != "" {
+		return errors.New(in.manual)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	device := backend == "codex" && !here
+	device := in.device != "" && !here
 	cmd, err := l.Login(ctx, backend, device)
 	if err != nil {
 		return err
@@ -63,11 +64,11 @@ func (l *Layer) SignIn(ctx context.Context, backend string, here bool, d executi
 			if !device || code != nil {
 				opened = true
 				if device {
-					d.Open(page, code[1])
+					d.Open(execution.LoginPage{URL: page, Code: code[1]})
 				} else {
-					d.Open(page, "")
+					d.Open(execution.LoginPage{URL: page, Paste: in.token})
 				}
-				if backend == "claude" {
+				if in.token {
 					go func() {
 						if code, err := d.Code(ctx); err == nil {
 							enter(term, code)
@@ -76,9 +77,9 @@ func (l *Layer) SignIn(ctx context.Context, backend string, here bool, d executi
 				}
 			}
 		}
-		if backend == "claude" {
+		if in.token {
 			if token := signInToken.FindString(text); token != "" && (rerr != nil || !strings.HasSuffix(text, token)) {
-				return SaveClaudeToken(l.Home, token)
+				return l.SaveToken(backend, token)
 			}
 			if m := signInFailed.FindStringSubmatch(text); m != nil {
 				return errors.New(strings.TrimSpace(m[1]))
@@ -90,7 +91,7 @@ func (l *Layer) SignIn(ctx context.Context, backend string, here bool, d executi
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := cmd.Wait(); err != nil || backend == "claude" {
+		if err := cmd.Wait(); err != nil || in.token {
 			plain := terminalCode.ReplaceAllString(text, "")
 			return fmt.Errorf("the login of %s did not finish: %s", backend, tail([]byte(plain), 300))
 		}

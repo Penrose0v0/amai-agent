@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -41,8 +40,8 @@ type rpcLine struct {
 // own it decides by itself, and its tool rules match the first word of a title,
 // which for a shell command is text chosen by the model.
 type relay struct {
-	gate   string // socket path
-	claude bool
+	gate    string // socket path
+	backend adapter
 
 	agent, acpx *peer
 
@@ -85,7 +84,7 @@ func Relay(args []string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	r := &relay{gate: os.Getenv(gateVar), claude: backend == "claude", agent: &peer{w: stdin}, acpx: &peer{w: os.Stdout}, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
+	r := &relay{gate: os.Getenv(gateVar), backend: adapterFor(backend), agent: &peer{w: stdin}, acpx: &peer{w: os.Stdout}, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go func() {
 		r.fromACPX(os.Stdin)
 		stdin.Close() // ends the agent; so does our own death, whatever the cause
@@ -117,9 +116,7 @@ func (r *relay) fromACPX(in io.Reader) {
 			case "session/prompt":
 				return r.prompt(m, line)
 			case "session/new", "session/load", "session/resume", "session/fork":
-				if r.claude {
-					line = managed(line)
-				}
+				line = r.backend.opening(line)
 			}
 		}
 		return r.agent.send(line)
@@ -300,42 +297,4 @@ func outcome(params json.RawMessage, allowed, withdrawn bool) map[string]string 
 		}
 	}
 	return map[string]string{"outcome": "cancelled"}
-}
-
-// managed makes Claude Code run without any settings file and without MCP
-// servers other than the given ones. Allow rules and hooks in the project's or
-// the user's settings would act before a permission request reaches the gate,
-// and nobody is asked here whether the project is trusted.
-func managed(line []byte) []byte {
-	var m, params, meta map[string]any
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.UseNumber()
-	if dec.Decode(&m) != nil {
-		return line
-	}
-	if params, _ = m["params"].(map[string]any); params == nil {
-		return line
-	}
-	if meta, _ = params["_meta"].(map[string]any); meta == nil {
-		meta = map[string]any{}
-	}
-	meta["claudeCode"] = map[string]any{"options": map[string]any{
-		"settingSources":  []string{},
-		"strictMcpConfig": true,
-		"permissionMode":  "default",
-	}}
-	if cwd, _ := params["cwd"].(string); cwd != "" {
-		for _, name := range []string{"CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"} {
-			if isFile(filepath.Join(cwd, name)) { // Claude Code only loads it together with the settings
-				meta["systemPrompt"] = map[string]string{"append": "This project has instructions in " + name + ". Read that file before you work on the project, and follow it."}
-				break
-			}
-		}
-	}
-	params["_meta"] = meta
-	out, err := json.Marshal(m)
-	if err != nil {
-		return line
-	}
-	return append(out, '\n')
 }
