@@ -8,6 +8,8 @@ Amai Agent 在 Claude Code、Codex、Pi 之上提供会话、记忆、定时任�
 make check test    # 每次改动后
 make e2e           # 改动 orchestration、execution、interaction、app 后；约 20 秒，不需要账号
 go test ./internal/execution/state/memory -run TestSearch
+# 真实的 Claude Code 与 Codex 程序加假模型，不需要账号；改动 acpx、capability 后
+AMAI_E2E_BACKENDS=~/.amai-agent/runtime go test -count=1 -run TestBackends ./e2e
 # 真实 Claude 加临时的真实 Amai Hub，约 9 次调用；需要安装 Amai
 AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaude ./e2e
 ```
@@ -25,7 +27,7 @@ AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaud
 | `orchestration` | 一轮对话（拼上下文、换后端交接、提取记忆）、并发的轮次与旁观者（`Hub`）、本次会话的授权、执行定时任务 |
 | `orchestration/scheduler` | 什么时候执行哪个定时任务 |
 | `execution` | 执行层接口；`acpx` 是唯一实现，后端差异只在其中的 `claude.go`、`codex.go`、`pi.go` |
-| `execution/capability` | 提供给后端的能力：`mcp` |
+| `execution/capability` | 提供给后端的能力，与后端无关：`mcp`（工具，都经过自己的代理）、`skill`（技能目录） |
 | `execution/state` | `store`（SQLite：会话、消息、任务）和 `memory`（Markdown 记忆与检索索引） |
 | `app` | 组装；唯一选择执行层实现的地方 |
 | `app/home`、`app/backup` | 数据目录、配置、可移植路径；备份、校验、恢复 |
@@ -43,7 +45,8 @@ AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaud
 - 凭据和原始 ACPX 事件流（含账号邮箱）不进日志；凭据只进加密的备份，Codex 的登录只能移走，不能留两份。
 - 不读取、不复制使用者日常 CLI 的登录。
 - 定时任务宁可漏一次，不可重复执行。
-- 权限只由 `internal/execution/acpx` 的 gate 决定；没有人能回答时拒绝；判断不使用标题等模型能控制的文字。
+- 权限只由 `internal/execution/acpx` 的 gate 决定；没有人能回答时拒绝；判断不使用标题等模型能控制的文字。MCP 工具按代理实际收到的调用审批。
+- MCP 和技能只有这里的一份配置，后端自己发现的不加载；项目的技能要先由使用者信任。
 - 记忆的 Markdown 是事实源，索引可以随时删掉重建。
 - 没有 Amai 时一切照常。
 

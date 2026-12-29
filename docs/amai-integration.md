@@ -29,7 +29,7 @@ token_file = "amai.token"
 
 `amai-agent doctor` 会显示是否连上、提供哪些工具。
 
-后端连接的是 `amai-agent mcp --amai`，由它转发到 Amai：
+后端连接的是 `amai-agent mcp serve amai`，由它转发到 Amai：
 
 - 只转发已知的工具：六个读记忆的，六个用于设备的。能读到什么、能做什么由 Amai 的授权决定。
 - Amai 自己的使用说明（内容由模型推断、只包含已授权的类别等）一并转给后端。
@@ -73,7 +73,7 @@ token_file = "amai.token"
 
 `list_devices`、`open_on_device`、`run_command`、`control_screen` 经 Hub 在使用者的设备上执行。授权、批准、超时和记录都在 Amai（它的 ADR-0031）：没有得到任何设备的授权时，这些工具不会出现；需要批准的，使用者在 Amai 的助手界面里决定，没有人回答就是拒绝。
 
-所以 Agent 不再问第二遍：gate 直接放行这些工具。例外是 `deny-all`，它不放行会作用于设备的工具。Agent 自己所在的机器用它自己的工具，照常经过 gate。
+所以 Agent 不再问第二遍：代理来问时，gate 直接放行这些工具。例外是 `deny-all`，它不放行会作用于设备的工具。Agent 自己所在的机器用它自己的工具，照常经过 gate。
 
 ## 由 Amai App 安装
 

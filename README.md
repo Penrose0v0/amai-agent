@@ -71,6 +71,14 @@ amai-agent memory add --kind preference "回答尽量简短"
 amai-agent memory search 部署
 ```
 
+**工具和技能**：MCP 服务写在 `config.toml` 的 `[mcp.<名称>]`，技能放进 `skills/`，所有后端共用。项目自带的技能要先信任它。详见 [docs/backends.md](docs/backends.md#mcp)。
+
+```sh
+amai-agent mcp list             # 各服务的工具，以及用之前是否询问
+amai-agent skill list           # 当前目录能用的技能
+amai-agent skill trust          # 使用当前项目里的 .agents/skills、.claude/skills
+```
+
 **定时任务**：由 `serve` 执行，它要一直运行着，用 `service install` 装成后台服务（见 [docs/deployment.md](docs/deployment.md)）。
 
 ```sh
@@ -111,7 +119,7 @@ amai-agent backup create --with-credentials -o agent.age
 | `skills/` | 技能，`<名称>/SKILL.md` | 是 |
 | `workspace/` | 没有指定目录时的工作目录 | 是 |
 | `state/agent.db` | 会话、消息、定时任务 | 是 |
-| `credentials/` | API 令牌、Amai 令牌、Claude 令牌 | 只有 Claude 令牌，且只在加密备份里 |
+| `credentials/` | API 令牌、Amai 令牌、Claude 令牌、MCP 服务的密钥 | 只有 Claude 令牌，且只在加密备份里 |
 | `backends/` | ACPX 与执行层的本机状态，可丢弃；`codex/auth.json` 是 Codex 的登录 | 只有 Codex 的登录，且只在加密备份里 |
 | `runtime/` | ACPX、适配器、Node.js，由 `setup` 重建 | 否 |
 | `cache/`、`run/` | 索引、锁，可丢弃 | 否 |

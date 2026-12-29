@@ -8,7 +8,7 @@ Interaction     cli（聊天、命令）        server（HTTP / WebSocket）
 Orchestration   Agent（一轮对话、提取记忆、授权）── Hub（并发的轮次、旁观者、提问）── scheduler
                      │
 Execution       ├ 后端         execution.Layer ── acpx ── ACPX ── Claude Code / Codex / Pi
-                ├ Capability   mcp（后端主动调用的工具，含记忆）
+                ├ Capability   mcp（后端主动调用的工具，含记忆）  skill（写在文件里的做法）
                 └ State        store（会话、消息、任务）  memory（Agent 自己的记忆）
 
 app             组装以上各部分；数据目录与配置（home）、备份（backup）
@@ -61,7 +61,7 @@ app             组装以上各部分；数据目录与配置（home）、备份
 | 后端 | 方式 | 验证 |
 |---|---|---|
 | Claude Code | `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | 真实运行后没有生成 memory 目录 |
-| Codex | `CODEX_CONFIG`：`features.memories=false`，`memories.generate_memories`、`use_memories=false` | 只确认了键名存在，未登录，效果未验证 |
+| Codex | `CODEX_CONFIG`：`features.memories=false`，`memories.generate_memories`、`use_memories=false` | 见 [verification.md](verification.md) |
 | Pi | 没有发现原生长期记忆 | 只查了文档 |
 
 项目里的 `CLAUDE.md`、`AGENTS.md` 照常由后端读取，它们是项目说明，不是记忆。
@@ -84,6 +84,29 @@ app             组装以上各部分；数据目录与配置（home）、备份
 - 后端空闲 `warm_ttl`（默认 2 分钟）后退出。正在退出时来的提示被拒绝（`QUEUE_OWNER_CLOSED`、`QUEUE_OWNER_SHUTTING_DOWN`），确定没有执行，稍后重发；其他错误不知道有没有执行，不重发。
 - 等待批准期间不输出这一次工具调用的事件，决定之后才一起给出。
 
+### 能力：MCP 与技能
+
+配置和管理只有一份，与后端无关；后端收到的是同样的工具和同样的技能目录。后端自己发现的一律不用，所以行为不随后端和机器变化。
+
+**MCP**（`capability/mcp`）。使用者的服务写在 `config.toml` 的 `[mcp.<名称>]`，与自己的记忆、Amai 一样，都经过一个代理：
+
+```
+Claude Code / Codex / Pi ── amai-agent mcp serve <名称> ── 使用者的 MCP 服务
+                                    └─ 每次调用先问 gate（工具名、收到的参数）
+```
+
+- **审批以代理实际收到的调用为准**，不靠后端的询问或历史消息推断。Codex 询问 MCP 工具时不说是哪一个，也没有参数；后端各问各的还会问两遍。所以后端一侧对这些工具不再询问，由代理问一次。
+- 密钥留在代理里：后端的配置、ACPX 的状态和日志里只有 `amai-agent mcp serve <名称>`。服务进程只得到少数几个环境变量和配置里写明的。
+- 服务连不上时，后端看到的是一个没有工具的正常服务，不影响对话。
+- 不支持 SSE、MCP 的资源、提示词和反向询问（elicitation）。
+
+**技能**（`capability/skill`）。遵循 [Agent Skills](https://agentskills.io) 的目录格式。两个后端各自查找的位置不同，Claude Code 的原生技能还能不经询问执行命令（`allowed-tools`、hooks），所以不用原生加载：把名称、描述和路径列给后端，由它在需要时读文件。
+
+- 来源依次是：受信任项目里，从工作目录到仓库根的 `.agents/skills`、`.claude/skills`；然后是自己的 `skills/`。同名时先找到的有效。
+- 技能是 Agent 会照做的指令，所以项目要先由使用者信任（`trusted_projects`，`amai-agent skill trust`）。没有信任时只提示，不加载。
+- 不读取 `~/.agents/skills`、`~/.claude/skills`；Codex 和 Pi 自己的加载已关掉。Claude Code 内置的技能随程序提供，仍然在。
+- 目录变化时重新给出。技能所在的目录可以不经询问读取，其中的脚本照常询问。
+
 ### 权限
 
 逐次批准由这里决定，ACPX 不参与：
@@ -98,12 +121,23 @@ ACPX 启动后端时实际启动的是中继。中继原样转发 ACP 消息，�
 
 | 顺序 | 条件 | 结果 |
 |---|---|---|
-| 1 | 自己的记忆工具、Amai 的工具（只读的，以及由 Amai 授权和询问的设备工具；`deny-all` 时不含后者）：按工具名完整匹配，且不是执行命令 | 允许 |
+| 1 | 我们提供的 MCP 工具，且不是执行命令 | 放到代理，由它带着实际参数再问，见下表 |
 | 2 | `deny-all` / `approve-all` | 拒绝 / 允许 |
-| 3 | 读取、搜索，且所有路径（解析符号链接后）在工作目录或 `skills/` 内 | 允许 |
+| 3 | 读取、搜索，且所有路径（解析符号链接后）在工作目录、`skills/` 或目录里列出的技能内 | 允许 |
 | 4 | 任务用 `--allow` 加上的类别 | 允许 |
 | 5 | 终端里的 `chat`、`run`；有客户端连着的接口 | 询问：这一次、本会话、拒绝 |
 | 6 | 其余：任务、管道里的 `run`、没有客户端连着，或 5 分钟没有人回答 | 拒绝，并在结果里写明 |
+
+MCP 工具由代理询问同一个 gate：
+
+| 顺序 | 条件 | 结果 |
+|---|---|---|
+| 1 | 自己的记忆工具；Amai 的工具（只读的，以及由 Amai 授权和询问的设备工具，`deny-all` 时不含后者） | 允许 |
+| 2 | `deny-all` / `approve-all` | 拒绝 / 允许 |
+| 3 | 该服务的 `approve` 里写明的工具 | 允许 |
+| 4 | 其余：有人能回答就询问，没有就拒绝 | |
+
+`--allow` 的类别和服务自称的"只读"对 MCP 工具都不起作用：工具实际做什么只有配置它的人知道。
 
 - **本会话**的授权范围很窄：工作目录内的编辑（隐藏目录除外）、完全相同的命令、同一个主机、同一个工具。只在内存里，换会话或改权限就清空。
 - 从不选择后端提供的"总是允许"或"总是拒绝"：Claude 会把规则写进项目的 `.claude/settings.local.json`，Codex 会写进自己的配置。
@@ -118,7 +152,7 @@ ACPX 启动后端时实际启动的是中继。中继原样转发 ACP 消息，�
 | Claude Code | 适配器加载使用者和项目的设置：允许规则、`defaultMode`、hooks、`.mcp.json`、claude.ai 连接器都会生效 | 中继在建立会话时要求 `settingSources: []`、只用给定的 MCP、`default` 模式。`CLAUDE.md` 随设置一起不再自动加载，改为提示它先读 |
 | Codex | 适配器把陌生目录标为可信，默认可直接改工作目录 | 自己的 `CODEX_HOME`，只读起步，工作目录标为不可信 |
 
-代价是使用者平时的 Claude Code 技能、插件和 MCP 在这里不可用；需要的技能放进 `skills/`。好处是行为不随机器变化，迁移后一样。
+代价是使用者平时的 Claude Code 技能、插件和 MCP 在这里不可用；需要的写进这里的配置和 `skills/`。好处是行为不随机器变化，迁移后一样。
 
 **限制**：
 
@@ -184,7 +218,8 @@ Amai Agent 有自己的登录，与使用者平时的 Claude Code、Codex 分开
 | 不做向量检索 | 个人规模的条目少；不引入模型 | OpenClaw 的混合检索，留在路线图 |
 | 自动提取只增不改 | 模型误判不会毁掉已有记忆（Hermes 的做法） | 自动合并、改写 |
 | 定时任务最多一次 | 重复执行可能有副作用 | 至少一次 |
-| 通过自己的进程代理 Amai | Amai 离线时后端看到的是没有工具的正常服务，不会在回答里插入报错；令牌不进后端配置 | 直接把 Amai 的地址给后端（试过，Claude 适配器会把连接失败写进回答） |
+| 所有 MCP 服务都经过自己的代理 | 审批看到的是实际的调用，两个后端一样；服务离线时后端看到的是没有工具的正常服务；密钥不进后端配置 | 直接把服务交给后端：Codex 询问时不说是哪个工具；Claude 适配器会把连接失败写进回答 |
+| 技能以文字目录给出 | 两个后端看到的一样，读和执行都经过同一套权限 | 用后端的原生加载：查找位置不同，Claude Code 的技能可以绕过询问 |
 | 含登录的备份才加密 | 登录泄漏等于账号泄漏；普通备份的保管交给使用者已有的工具 | 一律加密：忘记口令会丢掉全部记忆 |
 | 对其他设备用配对码和固定的证书 | 使用者不必复制令牌，也不依赖 SSH 或证书机构；没有加密的地址只对本机开放 | 复制连接字符串：里面有长期有效的密钥 |
 | 不加载后端的设置文件 | 权限只有一个来源 | 只排除项目设置：使用者自己的允许规则仍会绕过询问 |
