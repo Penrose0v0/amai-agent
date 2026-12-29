@@ -128,6 +128,10 @@ func (l *Layer) State() []execution.Backend {
 	for i, name := range names {
 		login, _ := l.login(name)
 		out[i] = execution.Backend{Name: name, Installed: l.Available(name) == nil, Login: login, Model: l.Config.Backends[name].Model}
+		if len(l.Config.Backends[name].Argv) == 0 {
+			_, auto := adapterFor(name).modes()
+			out[i].Auto = auto != ""
+		}
 	}
 	return out
 }

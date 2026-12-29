@@ -56,12 +56,12 @@ amai-agent run -y "修好测试"       # 允许一切，不询问
 |---|---|
 | `/backend codex` | 让另一个后端接着这段对话 |
 | `/model <名称>` | 换模型 |
-| `/permissions approve-all` | 允许一切，不再询问；`approve-reads` 恢复询问 |
+| `/permissions auto` | 由后端判断，拿不准的才询问；`approve-reads` 恢复逐次询问，`approve-all` 允许一切 |
 | `/remember <内容>`、`/memory [关键词]` | 写入、查看长期记忆 |
 | `/sessions`、`/resume <id>`、`/new` | 管理会话 |
 | 其他，如 `/compact` | 原样交给后端 |
 
-**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。没有人能回答时（管道、定时任务、没有客户端连着）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。项目和你自己的 Claude Code 设置（允许规则、hooks、MCP、插件）在这里都不生效，权限只由 Amai Agent 决定。这是确认，不是沙箱。
+**权限**：默认 `approve-reads`，工作目录内的读取自动允许，其他操作逐次询问：`y` 只这一次，`s` 本会话内同类操作，`n` 拒绝。嫌问得太多就用 `auto`（可以在 `config.toml` 里设为默认）：Claude Code 和 Codex 自己的审查模型先判断，拿不准的才问你，它也会判断错。没有人能回答时（管道、定时任务、没有客户端连着）不询问，直接拒绝。规则和限制见 [docs/architecture.md](docs/architecture.md#权限)。项目和你自己的 Claude Code 设置（允许规则、hooks、MCP、插件）在这里都不生效。这是确认，不是沙箱。
 
 **记忆**：Agent 会自己检索和写入；聊天退出时还会从对话里提取值得长期保留的内容（调用一次模型，Ctrl-C 可跳过，`[memory] auto_extract = false` 关闭）。
 

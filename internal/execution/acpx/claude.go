@@ -52,6 +52,10 @@ func (claude) login() login {
 
 func (claude) smallModel() string { return "haiku" }
 
+// modes: in the second one a classifier looks at what is not plainly harmless.
+// For a model without it, the adapter takes the mode that accepts edits instead.
+func (claude) modes() (asks, auto string) { return "default", "auto" }
+
 // opening makes Claude Code run without any settings file and without MCP
 // servers other than the given ones. Allow rules and hooks in the project's or
 // the user's settings would act before a permission request reaches the gate,
@@ -72,7 +76,7 @@ func (claude) opening(line []byte) []byte {
 	meta["claudeCode"] = map[string]any{"options": map[string]any{
 		"settingSources":  []string{},
 		"strictMcpConfig": true,
-		"permissionMode":  "default",
+		"permissionMode":  "default", // until a prompt says otherwise, see relay.prompt
 	}}
 	if cwd, _ := params["cwd"].(string); cwd != "" {
 		for _, name := range []string{"CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"} {

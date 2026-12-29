@@ -226,6 +226,36 @@ func TestServe(t *testing.T) {
 		t.Errorf("image for an agent without eyes: %s", seen)
 	}
 
+	// Who answers, and what they may do, can change between two turns.
+	var offer struct {
+		Default string
+		Models  []struct{ ID, Name string }
+	}
+	if code := s.call("GET", "/v1/backends/two/models", "", &offer); code != 200 || offer.Default != "small" || len(offer.Models) != 2 || offer.Models[1].Name != "Large" {
+		t.Errorf("models: %d %+v", code, offer)
+	}
+	var changed struct{ Backend, Model, Permissions string }
+	for _, step := range [][3]string{
+		{`{"model":"large"}`, "MODEL", "model large"},
+		{`{"permissions":"approve-all"}`, "EDIT", "edit allowed"},
+		{`{"backend":"one","permissions":"approve-reads"}`, "MODEL", "model small"},
+		{`{"backend":"two","model":"small"}`, "MODEL", "model small"},
+	} {
+		if code := s.call("PATCH", "/v1/sessions/"+id, step[0], &changed); code != 200 {
+			t.Errorf("%s: %d", step[0], code)
+		}
+		c.say(`{"session":%q,"prompt":%q}`, id, step[1])
+		if _, seen := c.until("done"); !strings.HasSuffix(seen, "done:"+step[2]) {
+			t.Errorf("%s: %s", step[0], seen)
+		}
+	}
+	if changed.Backend != "two" || changed.Model != "small" || changed.Permissions != "approve-reads" {
+		t.Errorf("changed: %+v", changed)
+	}
+	if code := s.call("PATCH", "/v1/sessions/"+id, `{"permissions":"whatever"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("unknown permissions: %d", code)
+	}
+
 	// A question and its answer.
 	c.say(`{"session":%q,"prompt":"RUN make tea"}`, id)
 	question, _ := c.until("approval")

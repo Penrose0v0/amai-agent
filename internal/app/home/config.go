@@ -18,6 +18,7 @@ import (
 // Permission modes, as understood by the execution layer.
 const (
 	ApproveReads = "approve-reads"
+	Auto         = "auto" // the backend judges; what it is not sure about is as with approve-reads
 	ApproveAll   = "approve-all"
 	DenyAll      = "deny-all"
 )
@@ -30,8 +31,8 @@ var ActionKinds = []string{"edit", "delete", "move", "execute", "fetch"}
 func SplitPermissions(p string) (mode string, kinds []string, err error) {
 	parts := strings.Split(p, "+")
 	mode, kinds = parts[0], parts[1:]
-	if !slices.Contains([]string{ApproveReads, ApproveAll, DenyAll}, mode) {
-		return "", nil, fmt.Errorf("unknown permissions %q, want approve-reads, approve-all or deny-all", p)
+	if !slices.Contains([]string{ApproveReads, Auto, ApproveAll, DenyAll}, mode) {
+		return "", nil, fmt.Errorf("unknown permissions %q, want approve-reads, auto, approve-all or deny-all", p)
 	}
 	for _, k := range kinds {
 		if !slices.Contains(ActionKinds, k) {

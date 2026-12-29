@@ -44,7 +44,7 @@ type gate struct {
 
 // permissionRequest is the part of ACP's session/request_permission we use.
 type permissionRequest struct {
-	Turn     string    `json:"turn"` // not a request: the relay asks if this turn runs here, and wants to notice its end
+	Turn     string    `json:"turn"` // not a request: the relay asks if this turn runs here and in auto mode, and wants to notice its end
 	Tool     *toolCall `json:"tool"` // from one of our tool servers and not from an agent
 	ToolCall struct {
 		Name      string         `json:"name"`
@@ -154,7 +154,8 @@ func (g *gate) serve(ctx context.Context, conn net.Conn) {
 	}()
 	if req.Turn != "" {
 		mine := req.Turn == g.turn
-		if json.NewEncoder(conn).Encode(mine) == nil && mine {
+		enc := json.NewEncoder(conn)
+		if enc.Encode(mine) == nil && mine && enc.Encode(g.mode == home.Auto) == nil {
 			<-ctx.Done()
 		}
 		return
@@ -199,7 +200,7 @@ func (g *gate) ask(ctx context.Context, p execution.Permission, possible bool) b
 	if ctx.Err() != nil {
 		return false
 	}
-	if possible && g.mode == home.ApproveReads && g.approve != nil && g.approve(ctx, p) && ctx.Err() == nil {
+	if possible && (g.mode == home.ApproveReads || g.mode == home.Auto) && g.approve != nil && g.approve(ctx, p) && ctx.Err() == nil {
 		return true // an answer that comes after the question was withdrawn does not count
 	}
 	g.emit(execution.Event{Type: execution.EventDenied, Text: p.Title})
@@ -219,7 +220,7 @@ func (g *gate) allowed(req permissionRequest) bool {
 	switch g.mode {
 	case home.ApproveAll:
 		return true
-	case home.ApproveReads:
+	case home.ApproveReads, home.Auto:
 		return slices.Contains(g.kinds, call.Kind) || (call.Kind == "read" || call.Kind == "search") && g.inside(req, g.readable...)
 	}
 	return false

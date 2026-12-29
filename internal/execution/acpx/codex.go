@@ -19,8 +19,8 @@ type codex struct{ plain }
 
 func (codex) launch(l *Layer, a *agent) error {
 	a.Env["CODEX_HOME"] = codexHome(l.Home)
-	a.Env["INITIAL_AGENT_MODE"] = "read-only" // otherwise it changes the workspace without asking
-	a.Env["NO_BROWSER"] = "1"                 // never open a login page from a background run
+	a.Env["INITIAL_AGENT_MODE"], _ = codex{}.modes() // otherwise it changes the workspace without asking
+	a.Env["NO_BROWSER"] = "1"                        // never open a login page from a background run
 	if path := l.Config.Backends["codex"].Executable; path != "" {
 		a.Env["CODEX_PATH"] = path
 	}
@@ -37,6 +37,10 @@ func (codex) session(l *Layer, s execution.Session, servers []mcp.Server) ([]str
 func (codex) program(l *Layer) []string {
 	return []string{modulePath(l.Home, "codex", ".bin", "codex")}
 }
+
+// modes: in the second one it works in a sandbox that covers the workspace and
+// has no network, and a reviewer decides about what needs more than that.
+func (codex) modes() (asks, auto string) { return "read-only", "agent" }
 
 func (codex) login() login {
 	return login{known: true, args: []string{"login"}, device: "--device-auth", logout: []string{"logout"}, file: CodexLogin,

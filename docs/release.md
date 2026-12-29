@@ -7,6 +7,8 @@ Claude Code 和 Codex 用同一套工具、技能和审批，可以在一段对�
 - MCP 服务在 `config.toml` 里配置一次，各后端相同；密钥不交给后端。见 [backends.md](backends.md#mcp)。
 - 技能也只有一份：自己的 `skills/`，加上你信任的项目里的 `.agents/skills`、`.claude/skills`（`amai-agent skill trust`）。
 - MCP 工具按实际收到的调用审批：Codex 的询问里现在有工具名和参数。
+- 新的权限模式 `auto`：Claude Code 和 Codex 自己的审查模型先判断，拿不准的才询问。默认仍是逐次询问。
+- 接口可以列出各后端的模型，并在对话中途换模型和权限，供 Amai App 在输入框旁边选择。
 - 新命令：`mcp list`、`skill list`、`skill trust`；`doctor` 检查 MCP 服务和技能。
 
 行为变化：
@@ -16,11 +18,11 @@ Claude Code 和 Codex 用同一套工具、技能和审批，可以在一段对�
 
 ## 从 v0.2.0 升级
 
-先 `amai-agent backup create`，换上新程序，再运行 `amai-agent setup && amai-agent service install`。数据库、HTTP 接口和已配对的客户端都没有变化，Amai App 不需要更新。每个会话第一次继续时会提示换了新的后端会话，内容由保存的对话补上。
+先 `amai-agent backup create`，换上新程序，再运行 `amai-agent setup && amai-agent service install`。数据库没有变化，HTTP 接口只有增加，已配对的客户端照常使用；在 App 的面板里选择模式和模型要等下一版 Amai。每个会话第一次继续时会提示换了新的后端会话，内容由保存的对话补上。
 
 在 Amai App 里安装的 Agent 随 App 更新：Amai 0.6.0 自带的是 v0.2.0，要等带 v0.3.0 的下一版。
 
-要退回：换回 v0.2.0 的程序，再 `service install`，数据可以直接用。但配置里写了 `[mcp]` 或 `trusted_projects` 时 v0.2.0 不能启动，先删掉它们。
+要退回：换回 v0.2.0 的程序，再 `service install`，数据可以直接用。但配置里写了 `[mcp]`、`trusted_projects` 或 `permissions = "auto"` 时 v0.2.0 不能启动，先删掉它们；改成 `auto` 的会话在 v0.2.0 里也不能继续，先改回来。
 
 从 v0.1.0 升级也一样，但数据库会升到版本 2，v0.1.0 打不开，要退回就从备份恢复。
 
@@ -40,7 +42,8 @@ Claude Code 和 Codex 用同一套工具、技能和审批，可以在一段对�
 
 ## 已知限制
 
-- Agent 执行的命令以使用者的权限运行，没有沙箱。
+- Agent 执行的命令以使用者的权限运行，没有沙箱（Codex 在 `auto` 下除外）。
+- `auto` 的判断可能出错；使用者明确要求的命令，有风险也可能直接执行。
 - Codex 可以不经询问读取工作目录以外的文件；操作被拒绝时会结束这一轮。
 - 同时连着几个客户端时，询问会发给每一个，先答的生效。
 - 使用者平时的 Claude Code 技能、插件、hooks、MCP 在这里不可用，要用的在这里配置一次。

@@ -94,6 +94,17 @@ func (a *Agent) SwitchBackend(ctx context.Context, s store.Session, backend, mod
 	return s, a.Store.UpdateSession(ctx, s)
 }
 
+// SetPermissions changes what a session may do from its next turn on. What was
+// allowed for the rest of it no longer counts.
+func (a *Agent) SetPermissions(ctx context.Context, s store.Session, permissions string) (store.Session, error) {
+	if _, _, err := home.SplitPermissions(permissions); err != nil {
+		return s, err
+	}
+	a.Forget(s.ID)
+	s.Permissions = permissions
+	return s, a.Store.UpdateSession(ctx, s)
+}
+
 // DeleteSession removes a session that nobody is using.
 func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	lock, err := a.lock(id)

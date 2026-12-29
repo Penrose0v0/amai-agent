@@ -45,7 +45,7 @@ AMAI_E2E_CLAUDE=~/.amai-agent/runtime go test -count=1 -v -run TestAmaiWithClaud
 - 凭据和原始 ACPX 事件流（含账号邮箱）不进日志；凭据只进加密的备份，Codex 的登录只能移走，不能留两份。
 - 不读取、不复制使用者日常 CLI 的登录。
 - 定时任务宁可漏一次，不可重复执行。
-- 权限只由 `internal/execution/acpx` 的 gate 决定；没有人能回答时拒绝；判断不使用标题等模型能控制的文字。MCP 工具按代理实际收到的调用审批。
+- 权限只由 `internal/execution/acpx` 的 gate 决定，唯一的例外是使用者选了 `auto`，由后端先判断；没有人能回答时拒绝；判断不使用标题等模型能控制的文字。MCP 工具按代理实际收到的调用审批。
 - MCP 和技能只有这里的一份配置，后端自己发现的不加载；项目的技能要先由使用者信任。
 - 记忆的 Markdown 是事实源，索引可以随时删掉重建。
 - 没有 Amai 时一切照常。

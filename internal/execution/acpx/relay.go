@@ -31,6 +31,7 @@ type rpcLine struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	Error  json.RawMessage `json:"error"`
 }
 
 // relay stands between ACPX and an agent and passes messages through, except
@@ -47,6 +48,7 @@ type relay struct {
 
 	mu    sync.Mutex
 	open  map[string]context.CancelFunc // permission requests being decided, by id
+	mode  chan bool                     // whether our own request to change the mode worked; nil: none is open
 	turns map[string]net.Conn           // to the gate, for prompts being answered, by id
 	wg    sync.WaitGroup
 }
@@ -131,6 +133,9 @@ func (r *relay) fromAgent(in io.Reader) {
 		if json.Unmarshal(line, &m) == nil {
 			switch m.Method {
 			case "":
+				if r.modeSet(m) {
+					return nil
+				}
 				r.finish(string(m.ID))
 			case "session/request_permission":
 				r.decide(m)
@@ -165,6 +170,8 @@ func (r *relay) withdraw(id string) bool {
 // prompt passes a prompt on if the program that sent it is still there, and
 // cancels it if that program dies later. Otherwise the agent would work with
 // nobody to see it, and the session would be blocked until it is done.
+// The agent may still be running from an earlier turn, so every prompt also
+// says how it is to treat what it wants to do.
 func (r *relay) prompt(m rpcLine, line []byte) error {
 	var p struct {
 		SessionID string `json:"sessionId"`
@@ -176,7 +183,11 @@ func (r *relay) prompt(m rpcLine, line []byte) error {
 	if len(p.Prompt) == 0 || p.Prompt[0].Meta[turnKey] == nil {
 		return r.agent.send(line) // sent without a gate
 	}
-	conn, err := r.attend(p.Prompt[0].Meta[turnKey])
+	conn, auto, err := r.attend(p.Prompt[0].Meta[turnKey])
+	if err == nil && !r.setMode(p.SessionID, auto) {
+		conn.Close()
+		return r.acpx.send(fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"the backend did not go back to asking for permission"}}`+"\n", m.ID))
+	}
 	if err != nil {
 		return r.acpx.send(fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}`+"\n", m.ID))
 	}
@@ -204,24 +215,75 @@ func (r *relay) prompt(m rpcLine, line []byte) error {
 // attend connects to the program that runs a turn. The connection ends when
 // that program does, or the turn. Whoever answers may be running a later turn
 // already: a prompt can still be on its way when its sender dies.
-func (r *relay) attend(turn any) (net.Conn, error) {
-	conn, err := net.Dial("unix", r.gate)
+// It also says if the agent is to judge by itself what is safe.
+func (r *relay) attend(turn any) (conn net.Conn, auto bool, err error) {
+	conn, err = net.Dial("unix", r.gate)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	var here bool
 	if err = json.NewEncoder(conn).Encode(map[string]any{"turn": turn}); err == nil {
-		err = json.NewDecoder(conn).Decode(&here)
-	}
-	if err == nil && !here {
-		err = errors.New("another turn runs there")
+		dec := json.NewDecoder(conn)
+		if err = dec.Decode(&here); err == nil && !here {
+			err = errors.New("another turn runs there")
+		}
+		if err == nil {
+			err = dec.Decode(&auto)
+		}
 	}
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, false, err
 	}
-	return conn, conn.SetDeadline(time.Time{})
+	return conn, auto, conn.SetDeadline(time.Time{})
+}
+
+const modeRequest = `"amai-agent/mode"`
+
+// setMode tells the agent whether to judge by itself, and reports if it may be
+// prompted now. An agent that cannot is still safe to prompt: it asks. One that
+// does not go back to asking is not.
+func (r *relay) setMode(session string, auto bool) bool {
+	mode, judging := r.backend.modes()
+	if auto && judging != "" {
+		mode = judging
+	}
+	if mode == "" {
+		return true
+	}
+	note, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(modeRequest), "method": "session/set_mode",
+		"params": map[string]string{"sessionId": session, "modeId": mode}})
+	if err != nil {
+		return false
+	}
+	done := make(chan bool, 1)
+	r.mu.Lock()
+	r.mode = done
+	r.mu.Unlock()
+	if r.agent.send(append(note, '\n')) != nil {
+		return false
+	}
+	select {
+	case ok := <-done:
+		return ok || auto
+	case <-time.After(30 * time.Second):
+		return false
+	}
+}
+
+// modeSet reports if a response is the one that setMode waits for.
+func (r *relay) modeSet(m rpcLine) bool {
+	if string(m.ID) != modeRequest {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mode != nil {
+		r.mode <- m.Error == nil
+		r.mode = nil
+	}
+	return true
 }
 
 // finish forgets a prompt that was answered, and reports if it was still open.

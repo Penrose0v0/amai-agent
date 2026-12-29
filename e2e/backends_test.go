@@ -20,10 +20,11 @@ import (
 //
 //	MCP <server>/<tool> <json>   calls the tool and answers with its result
 //	READ <path>                  reads a file, by the backend's own means
+//	WRITE <path>                 writes one
 //	SEEN <text>                  answers yes or no: is that in its context?
 type model struct{ t *testing.T }
 
-var directive = regexp.MustCompile(`(?m)^(MCP|READ|SEEN) (.+)$`)
+var directive = regexp.MustCompile(`(?m)^(MCP|READ|WRITE|SEEN) (.+)$`)
 
 // decide returns either an answer or the tool to call. said are the texts and
 // results of the conversation in their order.
@@ -50,6 +51,8 @@ func (m model) decide(body string, said []utterance) (answer, server, tool strin
 		return "no", "", "", nil
 	case verb == "READ":
 		return "", "", rest, nil
+	case verb == "WRITE":
+		return "", "", "+" + rest, nil
 	case verb == "MCP":
 		name, args, _ := strings.Cut(rest, " ")
 		server, tool, _ := strings.Cut(name, "/")
@@ -125,6 +128,9 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			name := "mcp__" + server + "__" + tool
 			if server == "" {
 				name, args = "Read", mustJSON(m.t, map[string]string{"file_path": tool})
+				if path, ok := strings.CutPrefix(tool, "+"); ok {
+					name, args = "Write", mustJSON(m.t, map[string]string{"file_path": path, "content": "x"})
+				}
 			}
 			block = map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_%d", len(said)), "name": name, "input": map[string]any{}}
 			delta, stop = map[string]any{"type": "input_json_delta", "partial_json": string(args)}, "tool_use"
@@ -157,6 +163,9 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if server == "" {
 				delete(item, "namespace")
 				item["name"], item["arguments"] = "exec_command", string(mustJSON(m.t, map[string]string{"cmd": "cat " + tool}))
+				if path, ok := strings.CutPrefix(tool, "+"); ok {
+					item["arguments"] = string(mustJSON(m.t, map[string]string{"cmd": "echo x > " + path}))
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -239,8 +248,28 @@ func testBackends(t *testing.T, m *machine, s *service) {
 
 			s := *s
 			s.t = t
+			var offer struct {
+				Default string
+				Models  []struct{ ID string }
+				Error   struct{ Message string }
+			}
+			if code := s.call("GET", "/v1/backends/"+backend+"/models", "", &offer); code != 200 || offer.Default == "" || len(offer.Models) < 2 {
+				t.Errorf("models: %d %+v", code, offer)
+			}
 			var session struct{ ID string }
 			s.call("POST", "/v1/sessions", fmt.Sprintf(`{"workspace":%q,"backend":%q}`, m.ws, backend), &session)
+			// The backend judges by itself only when told to, also while it is still
+			// running from a turn in which it was.
+			for i, c := range []struct {
+				permissions string
+				written     bool
+			}{{"approve-reads", false}, {"auto", true}, {"approve-reads", false}} {
+				path := filepath.Join(m.ws, fmt.Sprintf("%s-%d.txt", backend, i))
+				m.run("run", "-r", session.ID, "--permissions", c.permissions, "WRITE "+path)
+				if _, err := os.Stat(path); (err == nil) != c.written {
+					t.Errorf("%s, step %d: %v", c.permissions, i, err)
+				}
+			}
 			c := s.stream()
 			for _, answer := range []string{"deny", "session"} {
 				c.say(`{"session":%q,"prompt":"MCP probe/change {\"to\":\"bo\"}"}`, session.ID)

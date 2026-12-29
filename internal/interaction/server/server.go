@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -137,6 +138,7 @@ type api struct {
 	hub         *orchestration.Hub
 	pairing     *pairing
 	restart     func()
+	models      models
 }
 
 func (s *api) handler(remote bool) http.Handler {
@@ -146,6 +148,7 @@ func (s *api) handler(remote bool) http.Handler {
 	v1.HandleFunc("POST /v1/sessions", s.createSession)
 	v1.HandleFunc("DELETE /v1/sessions/{id}", s.deleteSession)
 	v1.HandleFunc("GET /v1/sessions/{id}/messages", s.messages)
+	v1.HandleFunc("PATCH /v1/sessions/{id}", s.changeSession)
 	v1.HandleFunc("POST /v1/sessions/{id}/backend", s.switchBackend)
 	v1.HandleFunc("POST /v1/sessions/{id}/turns", s.turn)
 	v1.HandleFunc("GET /v1/memory", s.memory)
@@ -153,6 +156,7 @@ func (s *api) handler(remote bool) http.Handler {
 	v1.HandleFunc("GET /v1/settings", s.settings)
 	v1.HandleFunc("PATCH /v1/settings", s.changeSettings)
 	v1.HandleFunc("GET /v1/amai", s.amaiState)
+	v1.HandleFunc("GET /v1/backends/{name}/models", s.listModels)
 	v1.HandleFunc("GET /v1/backends/{name}/setup", s.setup)
 	v1.HandleFunc("GET /v1/clients", s.clients)
 	v1.HandleFunc("DELETE /v1/clients/{id}", s.removeClient)
@@ -317,6 +321,30 @@ func (s *api) switchBackend(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Agent.Store.Session(r.Context(), r.PathValue("id"))
 	if err == nil {
 		v, err = s.Agent.SwitchBackend(r.Context(), v, in.Backend, in.Model)
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusOK, v)
+}
+
+// changeSession changes who answers in a session and what they may do, from the
+// next turn on. A backend without a model gets the configured one.
+func (s *api) changeSession(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Backend, Model, Permissions string }
+	if err := read(w, r, maxBody, &in); err != nil {
+		fail(w, err)
+		return
+	}
+	v, err := s.Agent.Store.Session(r.Context(), r.PathValue("id"))
+	if err == nil && in.Permissions != "" {
+		if v, err = s.Agent.SetPermissions(r.Context(), v, in.Permissions); err != nil {
+			err = errors.Join(errBadRequest, err)
+		}
+	}
+	if err == nil && (in.Backend != "" || in.Model != "") {
+		v, err = s.Agent.SwitchBackend(r.Context(), v, cmp.Or(in.Backend, v.Backend), in.Model)
 	}
 	if err != nil {
 		fail(w, err)

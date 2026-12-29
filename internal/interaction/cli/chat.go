@@ -16,7 +16,6 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
-	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
 	"amai-agent/internal/execution/capability/skill"
 	"amai-agent/internal/execution/state/memory"
@@ -78,7 +77,8 @@ func (p *printer) end() {
 
 const chatHelp = `/backend <name> [model]   continue this conversation on another backend
 /model <name>             change the model
-/permissions <mode>       approve-reads (ask about the rest), approve-all or deny-all
+/permissions <mode>       approve-reads (ask about the rest), auto (the backend judges what
+                          is safe and asks about the rest), approve-all or deny-all
 /memory [query]           list or search long-term memory
 /remember <text>          save something to long-term memory
 /sessions                 list recent sessions
@@ -257,12 +257,11 @@ func (ch *chat) command(ctx context.Context, line string) (done, handled bool, e
 		ch.s, err = ch.SwitchBackend(ctx, ch.s, ch.s.Backend, arg)
 		ch.banner()
 	case "/permissions":
-		if _, _, err := home.SplitPermissions(arg); err != nil {
+		s, err := ch.SetPermissions(ctx, ch.s, arg)
+		if err != nil {
 			return false, true, err
 		}
-		ch.s.Permissions = arg
-		ch.Forget(ch.s.ID)
-		err = ch.Store.UpdateSession(ctx, ch.s)
+		ch.s = s
 		ch.banner()
 	case "/memory":
 		scopes := []string{memory.Global, ch.Scope(ch.Home.Expand(ch.s.Workspace))}

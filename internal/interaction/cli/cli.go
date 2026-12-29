@@ -118,7 +118,7 @@ func (f *sessionFlags) register(c *cobra.Command) {
 	fl.StringVarP(&f.backend, "backend", "b", "", "claude, codex, pi, or a configured name")
 	fl.StringVarP(&f.model, "model", "m", "", "model, as the backend names it")
 	fl.StringVarP(&f.dir, "dir", "C", "", "workspace (default: the current directory)")
-	fl.StringVar(&f.permissions, "permissions", "", "approve-reads (ask about the rest), approve-all or deny-all")
+	fl.StringVar(&f.permissions, "permissions", "", "approve-reads (ask about the rest), auto (the backend judges), approve-all or deny-all")
 	fl.BoolVarP(&f.yes, "yes", "y", false, "approve every tool call (same as --permissions approve-all)")
 	fl.StringVarP(&f.resume, "resume", "r", "", "continue the session with this id")
 	fl.BoolVarP(&f.cont, "continue", "c", false, "continue the latest session of this workspace")

@@ -109,6 +109,19 @@ type Backend struct {
 	Installed bool   `json:"installed"`
 	Login     string `json:"login"`
 	Model     string `json:"model,omitempty"` // configured; empty: the backend's default
+	Auto      bool   `json:"auto"`            // it can judge by itself what is safe, see home.Auto
+}
+
+// Models are what a backend offers to this account.
+type Models struct {
+	Default string  `json:"default"` // the one it takes unless told otherwise
+	Models  []Model `json:"models"`
+}
+
+type Model struct {
+	ID          string `json:"id"` // for Session.Model
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 // What is known about a backend's login.

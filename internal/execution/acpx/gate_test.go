@@ -106,6 +106,11 @@ func TestGateWithoutAnyoneToAsk(t *testing.T) {
 		{"approve-all", "some MCP tool", func(*gate) permissionRequest { return codexTool() }, true},
 		// It asks by itself, with what it was really called with.
 		{"approve-reads", "tool of a server of ours", func(*gate) permissionRequest { return request("mcp__mail__send", "x", "other", nil) }, true},
+		// What the backend is not sure about reaches the gate and is as before.
+		{"auto", "command", func(*gate) permissionRequest { return bash("ls") }, false},
+		{"auto", "read inside", func(g *gate) permissionRequest {
+			return request("Read", "Read a", "read", nil, filepath.Join(g.workspace, "a"))
+		}, true},
 		{"approve-all", "command", func(*gate) permissionRequest { return bash("ls") }, true},
 		{"deny-all", "read inside", func(g *gate) permissionRequest {
 			return request("Read", "Read a", "read", nil, filepath.Join(g.workspace, "a"))
@@ -223,7 +228,7 @@ func newWire(t *testing.T, gate string) *wire {
 	agentIn, asAgent := io.Pipe()
 	toACPX, acpxOut := io.Pipe()
 	toAgent, agentOut := io.Pipe()
-	r := &relay{gate: gate, agent: &peer{w: agentOut}, acpx: &peer{w: acpxOut}, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
+	r := &relay{gate: gate, backend: claude{}, agent: &peer{w: agentOut}, acpx: &peer{w: acpxOut}, open: map[string]context.CancelFunc{}, turns: map[string]net.Conn{}}
 	go r.fromACPX(acpxIn)
 	go r.fromAgent(agentIn)
 	t.Cleanup(func() {
@@ -279,7 +284,7 @@ func TestRelay(t *testing.T) {
 	w.expect(w.toAgent, exec)
 
 	asked := make(chan bool)
-	g, _ := testGate(t, "approve-reads", func(ctx context.Context, _ execution.Permission) bool {
+	g, _ := testGate(t, "auto", func(ctx context.Context, _ execution.Permission) bool {
 		select {
 		case v := <-asked:
 			return v
@@ -333,9 +338,23 @@ func TestRelay(t *testing.T) {
 	// A prompt of the turn before this one. Its sender died, too.
 	io.WriteString(w.asACPX, prompt("dead")+"\n")
 	w.expect(w.toACPX, unseen)
-	// The sender dies while the agent works.
+	// Every prompt comes with a mode. An agent that does not judge by itself is
+	// prompted anyway, one that does not stop doing so is not.
+	const failed = `{"jsonrpc":"2.0","id":"amai-agent/mode","error":{"code":-32602,"message":"no such mode"}}`
+	mode := func(id string) string {
+		return `{"id":"amai-agent/mode","jsonrpc":"2.0","method":"session/set_mode","params":{"modeId":"` + id + `","sessionId":"S"}}`
+	}
+	g.mode = home.ApproveReads
 	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
+	w.expect(w.toAgent, mode("default"))
+	go io.WriteString(w.asAgent, failed+"\n")
+	w.expect(w.toACPX, `{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"the backend did not go back to asking for permission"}}`)
+	g.mode = home.Auto
+	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
+	w.expect(w.toAgent, mode("auto"))
+	go io.WriteString(w.asAgent, failed+"\n")
 	w.expect(w.toAgent, prompt(g.turn))
+	// The sender dies while the agent works.
 	stop()
 	w.expect(w.toAgent, `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"S"}}`)
 

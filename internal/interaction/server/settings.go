@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,6 +26,55 @@ type Backends interface {
 	State() []execution.Backend
 	Install(ctx context.Context, backend string, log io.Writer) error
 	SignIn(ctx context.Context, backend string, here bool, d execution.Dialog) error
+	Models(ctx context.Context, backend string) (execution.Models, error)
+}
+
+// models remembers what each backend offers: asking means starting it.
+type models struct {
+	mu    sync.Mutex
+	known map[string]offer
+}
+
+type offer struct {
+	execution.Models
+	at time.Time
+}
+
+const offerLasts = time.Hour
+
+func (s *api) listModels(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !s.hasBackend(name) {
+		fail(w, errors.Join(errBadRequest, errors.New("unknown backend")))
+		return
+	}
+	s.models.mu.Lock() // one at a time: each is a program of its own
+	defer s.models.mu.Unlock()
+	v, ok := s.models.known[name]
+	if !ok || time.Since(v.at) > offerLasts {
+		found, err := s.Backends.Models(r.Context(), name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if s.models.known == nil {
+			s.models.known = map[string]offer{}
+		}
+		v = offer{found, time.Now()}
+		s.models.known[name] = v
+	}
+	reply(w, http.StatusOK, v.Models)
+}
+
+func (s *api) hasBackend(name string) bool {
+	return slices.ContainsFunc(s.Backends.State(), func(b execution.Backend) bool { return b.Name == name })
+}
+
+// forget is for when the account may be another one.
+func (m *models) forget(backend string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.known, backend)
 }
 
 // amaiToken is where a token that a client sends for Amai is kept.
@@ -74,7 +124,7 @@ func (s *api) changeSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if in.DefaultBackend != nil && !slices.ContainsFunc(s.Backends.State(), func(b execution.Backend) bool { return b.Name == *in.DefaultBackend }) {
+	if in.DefaultBackend != nil && !s.hasBackend(*in.DefaultBackend) {
 		fail(w, errors.Join(errBadRequest, errors.New("unknown backend")))
 		return
 	}
@@ -222,6 +272,7 @@ func (s *api) setup(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("backend setup", "backend", backend, "error", err)
 		send(step{Type: "error", Error: problemOf(err)})
 	} else {
+		s.models.forget(backend)
 		send(step{Type: "done"})
 	}
 	_ = conn.Close(websocket.StatusNormalClosure, "")

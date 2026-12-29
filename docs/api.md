@@ -75,9 +75,11 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | `GET /healthz` | `{"status","version"}`，不需要令牌 |
 | `GET /v1/sessions?limit=` | 会话，最近用过的在前 |
 | `POST /v1/sessions` | 创建：`{"workspace","backend","model","permissions"}`，都可以省略 |
+| `PATCH /v1/sessions/{id}` | 换后端、模型或权限：`{"backend","model","permissions"}`，只写要改的；从下一轮起生效，返回会话。换后端而不给模型时用配置里的 |
 | `DELETE /v1/sessions/{id}` | 删除会话和其中的消息；执行中返回 `busy` |
 | `GET /v1/sessions/{id}/messages?after=<seq>` | 消息：`{seq,role,backend,text,status,created_at}`；回答查过 Amai 时还有 `sources`：`[{category,section,date}]` |
-| `POST /v1/sessions/{id}/backend` | 换后端：`{"backend","model"}` |
+| `POST /v1/sessions/{id}/backend` | 换后端：`{"backend","model"}`；v0.2.0 的写法，新的客户端用 `PATCH` |
+| `GET /v1/backends/{name}/models` | 可以选的模型：`{"default","models":[{"id","name","description"}]}`，`default` 是不指定时用的。要启动一次后端（约 2 秒，不调用模型），结果记一小时 |
 | `POST /v1/sessions/{id}/turns` | 执行一轮并等到结束，字段同上；返回消息。客户端断开就中断，询问交给连着 `stream` 的客户端 |
 | `GET /v1/memory?q=`、`GET /v1/jobs` | 读记忆、定时任务 |
 | `GET /v1/settings` | 版本、机器名、各后端是否安装和登录、默认后端、权限、`remote`、证书指纹、Amai |
@@ -88,6 +90,8 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | `GET /v1/pairing` | 只在本机：等待输入的配对码 |
 
 `amai` 的写法：`{"enabled":true,"command":["…"]}`，或 `{"enabled":true,"url":"https://…/mcp","fingerprint":"…","token":"…"}`；令牌存进 `credentials/`，不会再返回。
+
+`permissions` 的取值：`approve-reads`（加上类别，如 `approve-reads+edit`）、`auto`、`approve-all`、`deny-all`，含义见 [architecture.md](architecture.md#权限)。`GET /v1/settings` 的各后端里，`auto` 说明它能不能自己判断；不能的后端在 `auto` 下照常询问。
 
 `login` 的取值：`own` 有自己的登录；`shared` 用这台机器上 Claude Code 的登录；`none` 没有；`unknown` 用到时才知道。
 

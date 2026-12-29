@@ -12,6 +12,7 @@
 //	READ <path>          asks permission to read a file, reports the decision
 //	RUN <command>        asks permission to run a command, reports the decision
 //	LOOK                 names the images that came with the prompt
+//	MODEL                names the model, small or large, that was selected
 //	SLEEP                waits until cancelled
 //	anything else        is echoed
 //
@@ -61,6 +62,7 @@ type mcpServer struct {
 type session struct {
 	Prompts []string `json:"prompts"`
 	servers []mcpServer
+	model   string
 	cwd     string
 	cancel  context.CancelFunc
 }
@@ -135,6 +137,8 @@ func raw(v any) json.RawMessage {
 func (s *server) dispatch(m rpc) {
 	var p struct {
 		SessionID  string      `json:"sessionId"`
+		ConfigID   string      `json:"configId"`
+		Value      string      `json:"value"`
 		Cwd        string      `json:"cwd"`
 		MCPServers []mcpServer `json:"mcpServers"`
 		Prompt     []struct {
@@ -151,13 +155,13 @@ func (s *server) dispatch(m rpc) {
 	case "session/new":
 		id := rand.Text()
 		s.mu.Lock()
-		s.sessions[id] = &session{servers: p.MCPServers, cwd: p.Cwd}
+		s.sessions[id] = &session{servers: p.MCPServers, cwd: p.Cwd, model: "small"}
 		s.mu.Unlock()
 		s.save(id)
-		reply(map[string]string{"sessionId": id})
+		reply(map[string]any{"sessionId": id, "configOptions": models("small")})
 	case "session/load":
 		data, err := os.ReadFile(s.file(p.SessionID))
-		sess := &session{servers: p.MCPServers, cwd: p.Cwd}
+		sess := &session{servers: p.MCPServers, cwd: p.Cwd, model: "small"}
 		if err != nil || json.Unmarshal(data, sess) != nil {
 			s.send(rpc{ID: m.ID, Error: &rpcError{Code: -32603, Message: "session not found"}})
 			return
@@ -166,7 +170,14 @@ func (s *server) dispatch(m rpc) {
 		s.sessions[p.SessionID] = sess
 		s.mu.Unlock()
 		s.say(p.SessionID, "replayed history that must not be shown")
-		reply(map[string]any{})
+		reply(map[string]any{"configOptions": models("small")})
+	case "session/set_config_option":
+		s.mu.Lock()
+		if sess := s.sessions[p.SessionID]; sess != nil && p.ConfigID == "model" {
+			sess.model = p.Value
+		}
+		s.mu.Unlock()
+		reply(map[string]any{"configOptions": models(p.Value)})
 	case "session/cancel":
 		s.mu.Lock()
 		if sess := s.sessions[p.SessionID]; sess != nil && sess.cancel != nil {
@@ -205,6 +216,11 @@ func (s *server) dispatch(m rpc) {
 			s.send(rpc{ID: m.ID, Error: &rpcError{Code: -32601, Message: "method not found"}})
 		}
 	}
+}
+
+func models(current string) []map[string]any {
+	return []map[string]any{{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
+		"options": []map[string]string{{"value": "small", "name": "Small"}, {"value": "large", "name": "Large", "description": "Slower"}}}}
 }
 
 func (s *server) file(id string) string {
@@ -253,6 +269,10 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 	case "SLEEP":
 		<-ctx.Done()
 		return ""
+	case "MODEL":
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return "model " + sess.model
 	case "LOOK":
 		return "sees " + strings.Join(images, ", ")
 	case "EDIT", "READ", "RUN":

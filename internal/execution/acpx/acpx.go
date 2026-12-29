@@ -119,6 +119,9 @@ func (l *Layer) prepare(s execution.Session, withTools bool) (args, env []string
 	if err != nil {
 		return nil, nil, err
 	}
+	if mode == home.Auto {
+		mode = home.ApproveReads
+	}
 	// The mode only governs what agents ask ACPX itself to do (its fs methods).
 	// Permission requests never reach it: the relay brings them to our gate.
 	return append(args, "--mcp-config", mcpFile, "--"+mode, s.Backend), env, nil

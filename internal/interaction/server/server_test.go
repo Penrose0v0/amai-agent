@@ -79,6 +79,13 @@ func (fakeBackends) SignIn(ctx context.Context, _ string, here bool, d execution
 	return nil
 }
 
+func (fakeBackends) Models(_ context.Context, backend string) (execution.Models, error) {
+	if backend != "claude" {
+		return execution.Models{}, execution.ErrNotInstalled
+	}
+	return execution.Models{Default: "opus", Models: []execution.Model{{ID: "opus", Name: "Opus"}}}, nil
+}
+
 type fixture struct {
 	t      *testing.T
 	agent  *orchestration.Agent
