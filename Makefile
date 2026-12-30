@@ -29,3 +29,4 @@ release:
 	for p in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do \
 	  CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build -trimpath -ldflags '$(LDFLAGS)' \
 	    -o dist/amai-agent-$${p%/*}-$${p#*/} ./cmd/amai-agent || exit 1; done
+	cd dist && shasum -a 256 amai-agent-darwin-arm64 > SHA256SUMS
