@@ -51,7 +51,8 @@ type Approval struct {
 	Title   string    `json:"title"`
 	Detail  string    `json:"detail,omitempty"`
 	Kind    string    `json:"kind,omitempty"`
-	Grant   string    `json:"grant,omitempty"` // what allowing it for the session would cover; empty: not possible
+	Machine string    `json:"machine,omitempty"` // the user's device where it would happen; empty: the agent's computer
+	Grant   string    `json:"grant,omitempty"`   // what allowing it for the session would cover; empty: not possible
 	Expires time.Time `json:"expires"`
 	Answer  string    `json:"answer,omitempty"` // once it is decided
 }
@@ -292,6 +293,21 @@ func (h *Hub) add(session string, r *Running) {
 	}
 }
 
+// Warm gets the backend of a session ready and returns without waiting for it.
+// If that fails, so will the next turn, and it says why.
+func (h *Hub) Warm(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	h.wg.Go(func() {
+		if err := h.agent.Warm(h.ctx, session); err != nil && h.ctx.Err() == nil {
+			slog.Warn("the backend was not warmed up", "session", session, "error", err)
+		}
+	})
+}
+
 // Cancel ends the turn that runs in a session, if there is one.
 func (h *Hub) Cancel(session string) {
 	h.mu.Lock()
@@ -310,7 +326,7 @@ func (h *Hub) ask(ctx context.Context, session string, r *Running, p execution.P
 		return Deny
 	}
 	q := Approval{ID: rand.Text(), Title: execution.Visible(p.Title), Detail: execution.VisibleLines(p.Detail), Kind: p.Kind,
-		Grant: execution.Visible(p.Grant), Expires: time.Now().Add(approvalTimeout)}
+		Machine: execution.Visible(p.Machine), Grant: execution.Visible(p.Grant), Expires: time.Now().Add(approvalTimeout)}
 	reply := make(chan string, 1)
 	r.open[q.ID] = reply
 	h.publish(session, Event{Type: EventApproval, Approval: &q})

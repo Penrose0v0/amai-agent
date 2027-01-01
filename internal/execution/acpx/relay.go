@@ -26,6 +26,9 @@ const gateVar = "AMAI_AGENT_GATE"
 // of the session, so it does not tell whose prompt this is.
 const turnKey = "amai-agent/turn"
 
+// warmKey marks a prompt that is only there to start the agent.
+const warmKey = "amai-agent/warm"
+
 // rpcLine is what the relay needs to know about a JSON-RPC message.
 type rpcLine struct {
 	ID     json.RawMessage `json:"id"`
@@ -180,6 +183,9 @@ func (r *relay) prompt(m rpcLine, line []byte) error {
 		} `json:"prompt"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
+	if len(p.Prompt) > 0 && p.Prompt[0].Meta[warmKey] != nil {
+		return r.acpx.send(fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}`+"\n", m.ID))
+	}
 	if len(p.Prompt) == 0 || p.Prompt[0].Meta[turnKey] == nil {
 		return r.agent.send(line) // sent without a gate
 	}

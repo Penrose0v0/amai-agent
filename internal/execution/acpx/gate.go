@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +38,10 @@ type gate struct {
 	tools     []string // full names of those that need no approval
 	workspace string
 	readable  []string // directories that may be read without asking
+	judged    bool     // the backend judges calls of tools by itself, as it judges its own actions
+
+	doubting sync.Mutex
+	doubts   []doubt // what it wanted to be asked about, see decideDevice
 
 	mu      *sync.Mutex // held while asking or emitting
 	approve func(context.Context, execution.Permission) bool
@@ -59,11 +64,18 @@ type permissionRequest struct {
 	} `json:"_meta"`
 }
 
+// doubt is a call on a device of the user that the backend did not let pass.
+type doubt struct {
+	tool      string
+	arguments map[string]any
+}
+
 // toolCall is what a tool server was asked to do.
 type toolCall struct {
 	Server    string          `json:"server"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+	Device    string          `json:"device,omitempty"` // the user's device where we have to decide as about this computer
 }
 
 type location struct {
@@ -76,7 +88,7 @@ func (l *Layer) newGate(s execution.Session, approve func(context.Context, execu
 		return nil, err
 	}
 	g := &gate{turn: rand.Text(), mode: mode, effort: s.Effort, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir(), l.Home.FilesDir(s.Tag)},
-		mu: mu, approve: approve, emit: emit}
+		mu: mu, approve: approve, emit: emit, judged: mode == home.Auto && adapterFor(s.Backend).judgesTools()}
 	for _, v := range skill.Find(l.Home, l.Config, s.Workspace).Skills {
 		g.readable = append(g.readable, v.Dir())
 	}
@@ -171,6 +183,11 @@ func (g *gate) serve(ctx context.Context, conn net.Conn) {
 }
 
 func (g *gate) decide(ctx context.Context, req permissionRequest) bool {
+	if tool, ok := strings.CutPrefix(req.ToolCall.Name, mcp.Tool(mcp.AmaiName, "")); ok && g.judged && slices.Contains(mcp.AmaiDeviceTools, tool) {
+		g.doubting.Lock()
+		g.doubts = append(g.doubts, doubt{req.ToolCall.Name, req.ToolCall.RawInput})
+		g.doubting.Unlock()
+	}
 	if g.allowed(req) {
 		return true
 	}
@@ -182,6 +199,9 @@ func (g *gate) decide(ctx context.Context, req permissionRequest) bool {
 // kinds a job allows nor a hint of the server cover it: what a tool does is only
 // known to whoever configured it.
 func (g *gate) decideTool(ctx context.Context, c toolCall) bool {
+	if c.Device != "" {
+		return g.decideDevice(ctx, c)
+	}
 	name := mcp.Tool(c.Server, c.Name)
 	if g.mode == home.ApproveAll || slices.Contains(g.tools, name) {
 		return true
@@ -192,6 +212,57 @@ func (g *gate) decideTool(ctx context.Context, c toolCall) bool {
 	dec.UseNumber()
 	known := dec.Decode(&req.ToolCall.RawInput) == nil
 	return g.ask(ctx, g.describe(req), known)
+}
+
+// decideDevice decides on a call that acts on another device of the user, where
+// they want the session to have the permissions it has on this computer. A
+// command there is treated as one of the backend's own here.
+func (g *gate) decideDevice(ctx context.Context, c toolCall) bool {
+	var args map[string]any
+	if json.Unmarshal(c.Arguments, &args) != nil || args == nil {
+		return false
+	}
+	var req permissionRequest
+	name := mcp.Tool(c.Server, c.Name)
+	req.ToolCall.Name, req.ToolCall.Title, req.ToolCall.Kind = name, name, "other"
+	command, _ := args["command"].(string)
+	if c.Name == "run_command" {
+		first, _, more := strings.Cut(strings.TrimSpace(command), "\n")
+		if more {
+			first += " …"
+		}
+		req.ToolCall.Title, req.ToolCall.Kind = first, "execute"
+	}
+	if g.mode == home.ApproveAll || g.mode != home.DenyAll && slices.Contains(g.kinds, req.ToolCall.Kind) || g.judged && !g.doubted(name, args) {
+		return true
+	}
+	req.ToolCall.RawInput = maps.Clone(args)
+	req.ToolCall.RawInput["device"] = c.Device
+	p := g.describe(req)
+	p.Machine, p.Grant = c.Device, fmt.Sprintf("using %s on %q", name, c.Device)
+	if c.Name == "run_command" {
+		p.Grant = fmt.Sprintf("running exactly on %q", c.Device)
+		if dir, _ := args["working_directory"].(string); dir != "" {
+			p.Grant += " in " + dir
+		}
+		p.Grant += ": " + command
+	}
+	return g.ask(ctx, p, true)
+}
+
+// doubted reports whether the backend wanted this call to be asked about. What
+// it let pass does not come by here before, so as long as something it doubted
+// has not turned up, nothing else is taken for let pass either.
+func (g *gate) doubted(tool string, arguments map[string]any) bool {
+	g.doubting.Lock()
+	defer g.doubting.Unlock()
+	if len(g.doubts) == 0 {
+		return false
+	}
+	if i := slices.IndexFunc(g.doubts, func(d doubt) bool { return d.tool == tool && reflect.DeepEqual(d.arguments, arguments) }); i >= 0 {
+		g.doubts = slices.Delete(g.doubts, i, i+1)
+	}
+	return true
 }
 
 // ask puts an action to the user if they can be asked.
@@ -319,8 +390,8 @@ func hidden(req permissionRequest, workspace string) bool {
 
 // AskTool asks the gate of the running turn if one of our tool servers may do
 // what a backend wants from it. Without a gate nobody can approve anything.
-func AskTool(ctx context.Context, server, tool string, arguments json.RawMessage) bool {
-	return askGate(ctx, os.Getenv(gateVar), map[string]any{"tool": toolCall{Server: server, Name: tool, Arguments: arguments}})
+func AskTool(ctx context.Context, server, tool string, arguments json.RawMessage, device string) bool {
+	return askGate(ctx, os.Getenv(gateVar), map[string]any{"tool": toolCall{Server: server, Name: tool, Arguments: arguments, Device: device}})
 }
 
 func askGate(ctx context.Context, path string, question any) bool {

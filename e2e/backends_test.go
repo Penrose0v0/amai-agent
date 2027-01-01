@@ -111,6 +111,9 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Input []map[string]any
 	}
 	_ = json.Unmarshal(data, &in)
+	if strings.Contains(string(data), `"warm up"`) {
+		m.t.Error("the model was asked in order to warm up")
+	}
 	send := func(kind string, v map[string]any) {
 		v["type"] = kind
 		out, _ := json.Marshal(v)
@@ -238,7 +241,10 @@ MODEL_PROVIDER = "fake"
 [mcp.probe]
 command = [%q, "mcp"]
 approve = ["look", "environment"]
-`, url, filepath.Join(m.user, "claude"), bin("mock-acp")),
+[amai]
+enabled = true
+command = [%q, "amai"]
+`, url, filepath.Join(m.user, "claude"), bin("mock-acp"), bin("mock-acp")),
 		filepath.Join(codex, "config.toml"): fmt.Sprintf(`cli_auth_credentials_store = "file"
 model = "gpt-5.4"
 model_provider = "fake"
@@ -262,6 +268,9 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			t.Parallel()
 			m := *m
 			m.t = t
+			s := *s
+			s.t = t
+			exited := s.warm(`{"workspace":%q,"backend":%q}`, m.ws, backend) // long before it is used
 			run := func(want string, args ...string) {
 				t.Helper()
 				if out := m.run(append([]string{"run", "-b", backend}, args...)...); !strings.Contains(out, want) {
@@ -272,10 +281,18 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			run(refused, `MCP probe/change {"q":"1"}`)
 			run(refused, "--permissions", "deny-all", `MCP probe/look {"q":"1"}`)
 			run(`change {"q":"1"}`, "-y", `MCP probe/change {"q":"1"}`)
+			// Claude Code reviews a command for another device like its own; the
+			// model here cannot do that. Codex does not, so the user is asked.
+			const onStudio = `MCP amai/run_command {"command":"make","device":"Studio"}`
+			run(refused, "--permissions", "approve-reads", onStudio)
+			run("ran on Studio: make", "-y", onStudio)
+			unjudged := map[string]string{"claude": "auto mode cannot determine the safety of mcp__amai__run_command", "codex": refused}[backend]
+			if out, _ := m.command(t.Context(), "run", "-b", backend, "--permissions", "auto", onStudio).CombinedOutput(); !strings.Contains(string(out), unjudged) ||
+				strings.Contains(string(out), "ran on Studio") {
+				t.Errorf("auto: %s", out)
+			}
 			run("Remembered as", fmt.Sprintf(`MCP amai-agent/memory_write {"text":"The %s fact","kind":"fact"}`, backend))
 
-			s := *s
-			s.t = t
 			var offer struct {
 				Default string
 				Models  []struct{ ID string }
@@ -300,6 +317,14 @@ func testBackends(t *testing.T, m *machine, s *service) {
 				}
 			}
 			c := s.stream()
+			// What was started ahead is used, also if it has exited in the meantime: an
+			// unused session is not on the backend's disk.
+			for _, id := range []string{s.warm(`{"workspace":%q,"backend":%q}`, m.ws, backend), exited} {
+				c.say(`{"session":%q,"prompt":"hello"}`, id)
+				if done, seen := c.untilIn(id, "done"); !strings.HasSuffix(done.Message.Text, "ok") || strings.Contains(seen, "notice") {
+					t.Errorf("warmed up before: %s", seen)
+				}
+			}
 			for _, answer := range []string{"deny", "session"} {
 				c.say(`{"session":%q,"prompt":"MCP probe/change {\"to\":\"bo\"}"}`, session.ID)
 				question, _ := c.untilIn(session.ID, "approval")

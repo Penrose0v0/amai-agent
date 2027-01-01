@@ -47,6 +47,8 @@ type Permission struct {
 	Title  string // one line, as the backend names it
 	Detail string // everything known about the action, for the user to judge
 	Kind   string // as in Tool
+	// Machine is the user's device where it would happen. Empty: this computer.
+	Machine string
 	// Grant says what approving this kind of action for the rest of the session
 	// would cover. Two actions with the same grant are interchangeable. It is
 	// empty if the action can only be approved one at a time.
@@ -109,6 +111,10 @@ type Layer interface {
 	// ErrNoTurn if there is none that takes it, and errors.ErrUnsupported if the
 	// backend cannot do this.
 	Steer(ctx context.Context, s Session, text string, images []Image) error
+	// Warm starts the backend and has it open the session, so that the next
+	// prompt does not wait for that. It asks no model. resume is as in Turn. A
+	// backend that is not prompted exits by itself after a while.
+	Warm(ctx context.Context, s Session, resume string) error
 	// Exec runs one prompt in a throwaway session with no tools approved, on a
 	// small model unless the session names one.
 	Exec(ctx context.Context, s Session, text string) (Result, error)

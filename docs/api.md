@@ -60,7 +60,7 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | `added` | 等得最久的那一条已经交给后端。之前的回答到此为止，之后的内容回答的是它 |
 | `text` | 回答的下一段 |
 | `tool`、`tool_update` | `tool`：`{id,name,title,kind,status,input,detail,result}`。`title` 是一行的说明；`detail` 是完整的命令或参数，`result` 是输出，都可以没有，超过约 6 KB 时省去中间。更新只带变化的字段，按 `id` 合并。`status` 是 `pending`、`in_progress`、`completed`、`failed` |
-| `approval` | 询问：`{id,title,detail,kind,grant,expires}`。`grant` 说明"本会话"会包括什么，空则不能选。决定后再发一次，带 `answer`：`once`、`session`、`deny`、`expired` |
+| `approval` | 询问：`{id,title,detail,kind,machine,grant,expires}`。`machine` 是操作发生的设备，没有就是 Agent 所在的电脑。`grant` 说明"本会话"会包括什么，空则不能选。决定后再发一次，带 `answer`：`once`、`session`、`deny`、`expired` |
 | `denied` | 没有询问就被拒绝的操作 |
 | `compaction`、`notice` | 后端压缩了上下文；其他说明 |
 | `done` | 这一轮结束。有回答时带 `message`，出错时带 `error`，中断时两者都有 |
@@ -78,9 +78,10 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | 接口 | 作用 |
 |---|---|
 | `GET /healthz` | `{"status","version"}`，不需要令牌 |
-| `GET /v1/sessions?limit=` | 会话，最近用过的在前 |
+| `GET /v1/sessions?limit=` | 提过问的会话，最近用过的在前 |
 | `GET /v1/sessions?q=&limit=` | 搜索：标题和消息里同时有这些词的会话，多一个字段 `match`，是最近一条符合的消息里的片段；只有标题符合时为空 |
 | `POST /v1/sessions` | 创建：`{"workspace","backend","model","effort","permissions"}`，都可以省略 |
+| `POST /v1/warm` | 使用者可能马上要提问时，提前启动后端，不调用模型：`{"session"}`，或像上面那样创建一个新的。立即返回 202 和会话，后端随后几秒内就绪；这时来的提问会等它，不会得到 `busy`。没有用上的后端空闲 `warm_ttl` 后退出 |
 | `PATCH /v1/sessions/{id}` | 换后端、模型、思考强度、权限或标题：`{"backend","model","effort","permissions","title"}`，只写要改的；从下一轮起生效，返回会话。换后端而不给模型时用配置里的；换后端时 `effort` 清空。`effort` 为空是模型的默认 |
 | `DELETE /v1/sessions/{id}` | 删除会话、其中的消息和文件；执行中返回 `busy` |
 | `POST /v1/sessions/{id}/files?name=` | 上传一个文件，请求体就是内容，最大 100 MB → 201 `{"id","name","type","size"}`。之后在 `files` 里写它的 id |

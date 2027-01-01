@@ -28,6 +28,8 @@ type fakeLayer struct {
 	during func(execution.Turn) // what happens before the answer
 	steer  error
 	emit   func(execution.Event) // of the turn
+	warmed []string
+	warm   func(ctx context.Context, n int) error
 }
 
 func (f *fakeLayer) Steer(_ context.Context, _ execution.Session, text string, images []execution.Image) error {
@@ -37,6 +39,14 @@ func (f *fakeLayer) Steer(_ context.Context, _ execution.Session, text string, i
 		f.emit(execution.Event{Type: execution.EventAdded})
 	}
 	return f.steer
+}
+
+func (f *fakeLayer) Warm(ctx context.Context, s execution.Session, resume string) error {
+	f.warmed = append(f.warmed, s.Backend+"/"+s.Name+" "+resume)
+	if f.warm != nil {
+		return f.warm(ctx, len(f.warmed))
+	}
+	return nil
 }
 
 func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {

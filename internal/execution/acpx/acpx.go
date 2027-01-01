@@ -210,9 +210,14 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 		return execution.Result{}, err
 	}
 	defer closeGate()
+	return l.send(ctx, s, env, args, t.Resume, blocks(t.Text, t.Images, map[string]string{turnKey: gate.turn}), emit)
+}
+
+// send prompts a session that ACPX knows.
+func (l *Layer) send(ctx context.Context, s execution.Session, env, args []string, resume, input string, emit func(execution.Event)) (execution.Result, error) {
 	args = append(args, "prompt", "-s", s.Name, "--file", "-")
 	for attempt := 0; ; attempt++ {
-		result, err := l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, args, t.Resume, blocks(t.Text, t.Images, map[string]string{turnKey: gate.turn}), emit)
+		result, err := l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, args, resume, input, emit)
 		if !errors.Is(err, errExiting) || attempt == 20 {
 			return result, err
 		}
@@ -222,6 +227,26 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// Warm sends a prompt that our relay answers in place of the agent: ACPX has no
+// command that only starts one.
+func (l *Layer) Warm(ctx context.Context, s execution.Session, resume string) error {
+	args, env, err := l.prepare(s, true)
+	if err != nil {
+		return err
+	}
+	// The process stays for the prompts that follow, and this is where they are heard.
+	env = append(env, gateVar+"="+l.gatePath(s))
+	created, err := l.ensure(ctx, s, env, args)
+	if err != nil {
+		return err
+	}
+	if created && resume != "" {
+		return execution.ErrContextLost
+	}
+	_, err = l.send(ctx, s, env, args, resume, blocks("warm up", nil, map[string]string{warmKey: "true"}), func(execution.Event) {})
+	return err
 }
 
 // blocks is what ACPX reads a prompt from: a JSON array of ACP content blocks,

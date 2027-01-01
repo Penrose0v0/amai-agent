@@ -84,6 +84,8 @@ func (f *fakeLayer) Prompt(ctx context.Context, _ execution.Session, t execution
 	return done("echo " + line)
 }
 
+func (f *fakeLayer) Warm(context.Context, execution.Session, string) error { return nil }
+
 func (f *fakeLayer) Exec(_ context.Context, _ execution.Session, text string) (execution.Result, error) {
 	f.execs <- text
 	return execution.Result{Text: `[{"scope":"global","kind":"fact","text":"The cat is called Mochi"}]`}, nil
@@ -312,6 +314,47 @@ func TestATurnOutlivesTheConnection(t *testing.T) {
 	second.say(request{Session: "nope", Prompt: "hi"})
 	if e := second.expect("rejected"); e.Error.Code != "not_found" {
 		t.Fatalf("%+v", e)
+	}
+}
+
+// A client prepares a session before anything is asked in it.
+func TestPreparedSessions(t *testing.T) {
+	f := start(t)
+	warm := func(in map[string]string, want int) (out store.Session) {
+		t.Helper()
+		if code := call(t, http.DefaultClient, "POST", "http://"+f.local+"/v1/warm", f.token, in, &out); code != want {
+			t.Errorf("%v: %d, want %d", in, code, want)
+		}
+		return out
+	}
+	listed := func() (ids []string) {
+		t.Helper()
+		var list []store.Session
+		call(t, http.DefaultClient, "GET", "http://"+f.local+"/v1/sessions", f.token, nil, &list)
+		for _, s := range list {
+			ids = append(ids, s.ID)
+		}
+		return ids
+	}
+	s := warm(map[string]string{"backend": "claude", "model": "opus", "permissions": "auto"}, http.StatusAccepted)
+	if s.Backend != "claude" || s.Model != "opus" || s.Permissions != "auto" || s.Origin != Origin {
+		t.Errorf("%+v", s)
+	}
+	if again := warm(map[string]string{"session": s.ID}, http.StatusAccepted); again.ID != s.ID {
+		t.Errorf("another session: %+v", again)
+	}
+	warm(map[string]string{"session": "nope"}, http.StatusNotFound)
+	warm(map[string]string{"permissions": "whatever"}, http.StatusBadRequest)
+	if ids := listed(); len(ids) != 0 {
+		t.Errorf("listed before anything was asked: %q", ids)
+	}
+	c := f.dial()
+	c.say(request{Session: s.ID, Prompt: "hi"})
+	c.expect("started")
+	c.expect(execution.EventText)
+	c.expect("done")
+	if ids := listed(); len(ids) != 1 || ids[0] != s.ID {
+		t.Errorf("listed: %q", ids)
 	}
 }
 

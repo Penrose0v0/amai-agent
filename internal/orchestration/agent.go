@@ -34,6 +34,7 @@ type Agent struct {
 
 	grants  grants
 	ongoing ongoing
+	warming warming
 }
 
 // Options for a new session. Empty fields take configured defaults.
@@ -128,7 +129,7 @@ func (a *Agent) SetPermissions(ctx context.Context, s store.Session, permissions
 
 // DeleteSession removes a session that nobody is using.
 func (a *Agent) DeleteSession(ctx context.Context, id string) error {
-	lock, err := a.lock(id)
+	lock, err := a.lock(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -140,8 +141,27 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	return os.RemoveAll(a.Home.FilesDir(id))
 }
 
-// lock keeps other processes and requests out of a session.
-func (a *Agent) lock(sessionID string) (*flock.Flock, error) {
+// lock keeps other processes and requests out of a session. It waits for this
+// process to finish warming it up, or interrupts that when ctx ends.
+func (a *Agent) lock(ctx context.Context, sessionID string) (*flock.Flock, error) {
+	for {
+		a.warming.Lock()
+		w := a.warming.sessions[sessionID]
+		if w == nil {
+			defer a.warming.Unlock()
+			return a.tryLock(sessionID)
+		}
+		a.warming.Unlock()
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+			w.cancel()
+			<-w.done
+		}
+	}
+}
+
+func (a *Agent) tryLock(sessionID string) (*flock.Flock, error) {
 	lock := flock.New(filepath.Join(a.Home.RunDir(), "session-"+sessionID+".lock"))
 	if ok, err := lock.TryLock(); err != nil {
 		return nil, err
@@ -180,7 +200,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if emit == nil {
 		emit = func(execution.Event) {}
 	}
-	lock, err := a.lock(sessionID)
+	lock, err := a.lock(ctx, sessionID)
 	if err != nil {
 		return none, err
 	}
@@ -246,14 +266,16 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		}
 		now.session = execution.Session{
 			Backend: s.Backend, Model: s.Model, Effort: s.Effort, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
-			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
+			Name: nativeName(s.ID, native),
 		}
 		a.ongoing.begin(s.ID, now)
 		result, err = a.Layer.Prompt(ctx, now.session,
 			execution.Turn{Text: text, Images: images, Resume: native.SessionID, Emit: now.hear, Approve: a.approver(s.ID, o)})
 		a.ongoing.end(s.ID, now)
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
-			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
+			if native.SessionID != "" { // otherwise it was only warmed up, and nothing is lost
+				emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
+			}
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}
 			continue
 		}
@@ -283,6 +305,11 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 }
 
 const maxTitle = 60 // characters
+
+// nativeName is what the execution layer knows a backend's session by.
+func nativeName(id string, native store.Native) string {
+	return fmt.Sprintf("amai-%s-g%d", id, native.Generation)
+}
 
 func title(prompt string, files []store.File) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")

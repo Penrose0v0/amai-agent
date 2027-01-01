@@ -108,8 +108,10 @@ func (s *Store) Session(ctx context.Context, ref string) (Session, error) {
 	return v, fmt.Errorf("session %q is ambiguous", ref)
 }
 
+// Sessions returns those in which something was asked, the last used one first.
+// A client may have prepared others without using them yet.
 func (s *Store) Sessions(ctx context.Context, limit int) ([]Session, error) {
-	return s.sessions(ctx, "ORDER BY updated_at DESC, rowid DESC LIMIT ?", limit)
+	return s.sessions(ctx, "WHERE EXISTS (SELECT 1 FROM messages WHERE session_id=sessions.id) ORDER BY updated_at DESC, rowid DESC LIMIT ?", limit)
 }
 
 func (s *Store) sessions(ctx context.Context, tail string, args ...any) ([]Session, error) {

@@ -104,3 +104,58 @@ func TestConfiguredTools(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// On a device with the highest level, the agent's own permissions decide, and
+// the question is asked where it asks about its own actions. Elsewhere Amai asks.
+func TestDevicesLikeOwnComputer(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.appendConfig(fmt.Sprintf("[amai]\nenabled = true\ncommand = [%q, \"amai\"]\n", bin("mock-acp")))
+	const refused = "This call was not allowed."
+	on := func(device string) string {
+		return fmt.Sprintf(`CALL amai/run_command {"command":"make","device":%q}`, device)
+	}
+	for _, backend := range []string{"one", "two"} {
+		for _, c := range []struct{ permissions, device, want string }{
+			{"approve-reads", "Desk", "approved in Amai, ran on Desk: make"},
+			{"approve-reads", "Studio", refused},
+			{"auto", "Studio", refused}, // this backend cannot judge by itself
+			{"approve-all", "Studio", "ran on Studio: make"},
+			{"deny-all", "Studio", refused},
+			{"deny-all", "Desk", refused},
+		} {
+			if out := m.run("run", "-b", backend, "--permissions", c.permissions, on(c.device)); !strings.HasPrefix(out, c.want) {
+				t.Errorf("%s, %s, %s: %s", backend, c.permissions, c.device, out)
+			}
+		}
+	}
+	// A job has what it was given for this computer.
+	m.run("job", "add", "may", on("Studio"), "-s", "@daily", "-b", "two", "--allow", "execute")
+	m.run("job", "add", "may-not", on("Studio"), "-s", "@daily", "-b", "two", "--allow", "edit,fetch")
+	if out := m.run("job", "run", "may"); !strings.Contains(out, "ran on Studio: make") {
+		t.Errorf("job that may run commands: %s", out)
+	}
+	if out := m.run("job", "run", "may-not"); !strings.Contains(out, "[refused: make]") {
+		t.Errorf("job that may not: %s", out)
+	}
+
+	s := m.serve("--listen", "127.0.0.1:0")
+	id := s.newSession(m.ws)
+	c := s.stream()
+	s.call("POST", "/v1/sessions/"+id+"/backend", `{"backend":"two"}`, nil)
+	for _, answer := range []string{"deny", "session"} {
+		c.say(`{"session":%q,"prompt":%q}`, id, on("Studio"))
+		question, _ := c.until("approval")
+		if a := question.Approval; a.Title != "make" || a.Detail != "device: Studio" || a.Kind != "execute" || a.Machine != "Studio" || a.Grant != `running exactly on "Studio": make` {
+			t.Errorf("question %+v", a)
+		}
+		c.say(`{"approval":%q,"answer":%q}`, question.Approval.ID, answer)
+		if _, seen := c.until("done"); !strings.HasSuffix(seen, map[string]string{"deny": "done:" + refused + " Do not try to reach the same result in another way; tell the user.", "session": "done:ran on Studio: make"}[answer]) {
+			t.Errorf("%s: %s", answer, seen)
+		}
+	}
+	c.say(`{"session":%q,"prompt":%q}`, id, on("Studio"))
+	if _, seen := c.until("done"); strings.Contains(seen, "approval") || !strings.HasSuffix(seen, "done:ran on Studio: make") {
+		t.Errorf("allowed for the session: %s", seen)
+	}
+}

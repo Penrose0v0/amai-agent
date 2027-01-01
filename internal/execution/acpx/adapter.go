@@ -32,6 +32,9 @@ type adapter interface {
 	modes() (asks, auto string)
 	// effort is the session option for how much the model thinks. Empty: it has none.
 	effort() string
+	// judgesTools reports whether, in the second mode, it also judges calls of
+	// our tools before it makes them, and not only its own actions.
+	judgesTools() bool
 	// program lists where the backend's own command line may be.
 	program(l *Layer) []string
 	login() login
@@ -73,6 +76,7 @@ func (plain) session(*Layer, execution.Session, []mcp.Server) ([]string, error) 
 func (plain) opening(line []byte) []byte                                        { return line }
 func (plain) modes() (asks, auto string)                                        { return "", "" }
 func (plain) effort() string                                                    { return "" }
+func (plain) judgesTools() bool                                                 { return false }
 func (plain) program(*Layer) []string                                           { return nil }
 func (plain) login() login                                                      { return login{} }
 func (plain) smallModel() string                                                { return "" }
