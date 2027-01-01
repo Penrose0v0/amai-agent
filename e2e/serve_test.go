@@ -60,11 +60,11 @@ func (m *machine) serve(args ...string) *service {
 		}
 	}}
 	s.base = "http://" + s.logged("address", 1)
-	token, err := os.ReadFile(filepath.Join(m.home, "credentials", "api-token"))
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	s.token = strings.TrimSpace(string(token))
+	eventually(m.t, 10*time.Second, func() bool { // the address is logged before the first token is made
+		token, err := os.ReadFile(filepath.Join(m.home, "credentials", "api-token"))
+		s.token = strings.TrimSpace(string(token))
+		return err == nil && s.token != ""
+	})
 	return s
 }
 
