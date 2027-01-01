@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -31,7 +32,8 @@ type Agent struct {
 	Memory  *memory.Memory
 	Layer   execution.Layer
 
-	grants grants
+	grants  grants
+	ongoing ongoing
 }
 
 // Options for a new session. Empty fields take configured defaults.
@@ -39,6 +41,7 @@ type Options struct {
 	Workspace   string
 	Backend     string
 	Model       string
+	Effort      string
 	Permissions string
 	Origin      string
 }
@@ -52,7 +55,7 @@ func (a *Agent) NewSession(ctx context.Context, o Options) (store.Session, error
 		return store.Session{}, err
 	}
 	s := store.Session{
-		ID: home.NewID(), Workspace: a.Home.Portable(dir), Backend: o.Backend, Model: o.Model,
+		ID: home.NewID(), Workspace: a.Home.Portable(dir), Backend: o.Backend, Model: o.Model, Effort: o.Effort,
 		Permissions: o.Permissions, Origin: o.Origin,
 	}
 	if s.Backend == "" {
@@ -91,7 +94,24 @@ func (a *Agent) SwitchBackend(ctx context.Context, s store.Session, backend, mod
 	if model == "" {
 		model = a.Config.Backends[backend].Model
 	}
+	if backend != s.Backend {
+		s.Effort = "" // the levels are others there
+	}
 	s.Backend, s.Model = backend, model
+	return s, a.Store.UpdateSession(ctx, s)
+}
+
+// Settings that a session keeps besides who answers and what they may do. nil: as it is.
+type Settings struct{ Title, Effort *string }
+
+// Change changes the settings of a session. The effort counts from the next turn on.
+func (a *Agent) Change(ctx context.Context, s store.Session, c Settings) (store.Session, error) {
+	if c.Title != nil {
+		s.Title = clip(strings.Join(strings.Fields(*c.Title), " "), maxTitle)
+	}
+	if c.Effort != nil {
+		s.Effort = *c.Effort
+	}
 	return s, a.Store.UpdateSession(ctx, s)
 }
 
@@ -114,7 +134,10 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	}
 	defer lock.Unlock()
 	a.Forget(id)
-	return a.Store.DeleteSession(ctx, id)
+	if err := a.Store.DeleteSession(ctx, id); err != nil {
+		return err
+	}
+	return os.RemoveAll(a.Home.FilesDir(id))
 }
 
 // lock keeps other processes and requests out of a session.
@@ -140,6 +163,9 @@ type TurnOptions struct {
 	// to the backend with this prompt and are not stored here.
 	Context string
 	Images  []execution.Image
+	// Files are what the user sends along, see AddFile. A prompt may consist of
+	// nothing else.
+	Files []store.File
 	// Retry replaces the last prompt and its answer.
 	Retry bool
 }
@@ -147,7 +173,7 @@ type TurnOptions struct {
 // Turn sends a prompt to the session's backend and records both sides.
 func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOptions) (store.Message, error) {
 	var none store.Message
-	if strings.TrimSpace(prompt) == "" {
+	if strings.TrimSpace(prompt) == "" && len(o.Files) == 0 {
 		return none, ErrNoPrompt
 	}
 	emit := o.Emit
@@ -199,34 +225,33 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		return none, err
 	}
 	if s.Title == "" {
-		s.Title = title(prompt)
+		s.Title = title(prompt, o.Files)
 		if err := a.Store.UpdateSession(record, s); err != nil {
 			return none, err
 		}
 	}
-	seq, err := a.Store.Append(record, s.ID, store.Message{Role: "user", Backend: s.Backend, Text: prompt, Status: store.Pending})
+	seq, err := a.Store.Append(record, s.ID, store.Message{Role: "user", Backend: s.Backend, Text: prompt, Files: o.Files, Status: store.Pending})
 	if err != nil {
 		return none, err
 	}
 
 	scope := a.Scope(dir)
-	var sources []store.Source
-	watch := func(e execution.Event) {
-		if e.Tool != nil && e.Tool.Output != "" {
-			sources = addSources(sources, e.Tool.Name, e.Tool.Output)
-		}
-		emit(e)
-	}
+	images := append(a.pictures(s.ID, o.Files), o.Images...)
+	now := &running{store: a.Store, id: s.ID, backend: s.Backend, asked: seq, emit: emit}
 	var result execution.Result
 	for attempt := 0; ; attempt++ {
-		text, injected, cerr := a.message(ctx, s, dir, scope, native, history, prompt, o.Context)
+		text, injected, cerr := a.message(ctx, s, dir, scope, native, history, prompt, o)
 		if cerr != nil {
 			return none, errors.Join(cerr, a.Store.SetStatus(record, s.ID, seq, store.Failed))
 		}
-		result, err = a.Layer.Prompt(ctx, execution.Session{
-			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
+		now.session = execution.Session{
+			Backend: s.Backend, Model: s.Model, Effort: s.Effort, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
 			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
-		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: watch, Approve: a.approver(s.ID, o)})
+		}
+		a.ongoing.begin(s.ID, now)
+		result, err = a.Layer.Prompt(ctx, now.session,
+			execution.Turn{Text: text, Images: images, Resume: native.SessionID, Emit: now.hear, Approve: a.approver(s.ID, o)})
+		a.ongoing.end(s.ID, now)
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
 			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}
@@ -243,7 +268,8 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if err != nil || result.StopReason == "cancelled" {
 		status = store.Interrupted
 	}
-	reply := store.Message{Role: "assistant", Backend: s.Backend, Text: result.Text, Status: status, Sources: sources}
+	seq = now.asked
+	reply := store.Message{Role: "assistant", Backend: s.Backend, Text: now.answer(result.Text), Status: status, Sources: now.sources}
 	serr := a.Store.SetStatus(record, s.ID, seq, status)
 	if reply.Seq, native.LastSeq = seq, seq; reply.Text != "" && serr == nil {
 		reply.Seq, serr = a.Store.Append(record, s.ID, reply)
@@ -256,9 +282,14 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	return reply, errors.Join(err, serr, a.Store.SaveNative(record, s.ID, s.Backend, native))
 }
 
-func title(prompt string) string {
+const maxTitle = 60 // characters
+
+func title(prompt string, files []store.File) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
-	return clip(line, 60)
+	if line == "" && len(files) > 0 {
+		line = files[0].Name
+	}
+	return clip(line, maxTitle)
 }
 
 // clip shortens text to n characters, keeping its beginning.

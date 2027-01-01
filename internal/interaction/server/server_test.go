@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +31,19 @@ import (
 )
 
 // fakeLayer does what the last line of a prompt says.
-type fakeLayer struct{ execs chan string }
+type fakeLayer struct {
+	execs chan string
+	added chan string // what was added to a turn that says TAKE
+}
+
+func (f *fakeLayer) Steer(_ context.Context, _ execution.Session, text string, _ []execution.Image) error {
+	select {
+	case f.added <- text:
+		return nil
+	case <-time.After(10 * time.Millisecond):
+		return execution.ErrNoTurn
+	}
+}
 
 func (f *fakeLayer) Prompt(ctx context.Context, _ execution.Session, t execution.Turn) (execution.Result, error) {
 	line := t.Text[strings.LastIndex(t.Text, "\n")+1:]
@@ -44,6 +58,21 @@ func (f *fakeLayer) Prompt(ctx context.Context, _ execution.Session, t execution
 		t.Emit(execution.Event{Type: execution.EventText, Text: "ting"})
 		<-ctx.Done()
 		return execution.Result{Text: "waiting", SessionID: "native"}, ctx.Err()
+	case "TAKE": // answers whatever is added, until it is "enough"
+		t.Emit(execution.Event{Type: execution.EventText, Text: "taking"})
+		whole := "taking"
+		for {
+			select {
+			case text := <-f.added:
+				t.Emit(execution.Event{Type: execution.EventAdded})
+				t.Emit(execution.Event{Type: execution.EventText, Text: " got " + text})
+				if whole += " got " + text; strings.HasSuffix(text, "enough") {
+					return execution.Result{Text: whole, StopReason: "end_turn", SessionID: "native"}, nil
+				}
+			case <-ctx.Done():
+				return execution.Result{Text: whole, SessionID: "native"}, ctx.Err()
+			}
+		}
 	case "RUN":
 		if t.Approve(ctx, execution.Permission{Title: rest, Detail: "command: " + rest + "\u202e", Kind: "execute", Grant: "running exactly: " + rest}) {
 			return done("ran")
@@ -53,10 +82,6 @@ func (f *fakeLayer) Prompt(ctx context.Context, _ execution.Session, t execution
 		return execution.Result{}, execution.ErrAuth
 	}
 	return done("echo " + line)
-}
-
-func (f *fakeLayer) Steer(context.Context, execution.Session, string, []execution.Image) error {
-	return execution.ErrNoTurn
 }
 
 func (f *fakeLayer) Exec(_ context.Context, _ execution.Session, text string) (execution.Result, error) {
@@ -116,7 +141,7 @@ func start(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, layer: &fakeLayer{execs: make(chan string, 10)}, codes: make(chan string, 10), ended: make(chan error, 1)}
+	f := &fixture{t: t, layer: &fakeLayer{execs: make(chan string, 10), added: make(chan string)}, codes: make(chan string, 10), ended: make(chan error, 1)}
 	f.agent = &orchestration.Agent{Home: h, Config: home.Defaults(), Store: st, Memory: mem, Layer: f.layer}
 	if f.token, err = Token(h); err != nil {
 		t.Fatal(err)
@@ -564,7 +589,7 @@ func TestSettings(t *testing.T) {
 			t.Errorf("ended with %v", err)
 		}
 		f.ended <- nil
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second): // a connection that was opened and not used holds it up for 5
 		t.Fatal("the new settings were not taken up")
 	}
 	cfg, err := f.agent.Home.LoadConfig()
@@ -665,5 +690,161 @@ func TestDeletedSessionsAreGone(t *testing.T) {
 	}
 	if code := call(t, http.DefaultClient, "GET", url+"/messages", f.token, nil, nil); code != http.StatusNotFound {
 		t.Errorf("%d", code)
+	}
+}
+
+func TestPromptsDuringATurn(t *testing.T) {
+	f := start(t)
+	id, c := f.session(), f.dial()
+	c.say(request{Session: id, Prompt: "TAKE"})
+	c.expect("started")
+	c.expect(execution.EventText)
+	for _, text := range []string{"one", "enough"} {
+		c.say(request{Session: id, Prompt: text, Add: true})
+	}
+	// Both are accepted at once, and added in their order.
+	var got []string
+	for len(got) < 7 {
+		e := c.next()
+		got = append(got, string(e.Type)+" "+e.Text)
+		if e.Type == "done" {
+			got[len(got)-1] += e.Message.Text
+		}
+	}
+	for _, want := range [][]string{{"waiting one", "added one", "waiting enough", "added enough", "done got enough"}, {"added one", "text  got one"}, {"added enough", "done got enough"}} {
+		at := -1
+		for _, w := range want {
+			next := slices.Index(got, w)
+			if next <= at && !(w == "waiting enough") {
+				t.Errorf("%q is not in this order: %q", want, got)
+			}
+			at = max(at, next)
+		}
+	}
+
+	// A turn that takes nothing: it is the next one, also for those who join late.
+	c.say(request{Session: id, Prompt: "WAIT"})
+	c.expect("started")
+	c.expect(execution.EventText)
+	c.expect(execution.EventText)
+	for _, text := range []string{"two", "three"} {
+		c.say(request{Session: id, Prompt: text, Add: true})
+		if e := c.expect("waiting"); e.Text != text {
+			t.Errorf("%+v", e)
+		}
+	}
+	if log := f.dial().running[id]; len(log) != 4 || log[3].Text != "three" {
+		t.Errorf("%+v", log)
+	}
+	c.say(request{Session: id, Cancel: true})
+	c.expect("done")
+	if e := c.expect("started"); e.Text != "two" {
+		t.Errorf("%+v", e)
+	}
+	if e := c.expect("waiting"); e.Text != "three" {
+		t.Errorf("%+v", e)
+	}
+	var answers []string
+	for len(answers) < 2 {
+		if e := c.next(); e.Type == "done" {
+			answers = append(answers, e.Message.Text)
+		}
+	}
+	if !slices.Equal(answers, []string{"echo two", "echo three"}) {
+		t.Errorf("%q", answers)
+	}
+	c.say(request{Session: id, Prompt: "hi", Add: true}) // nothing runs: a turn of its own
+	c.expect("started")
+}
+
+func TestFilesOfASession(t *testing.T) {
+	f := start(t)
+	id, c := f.session(), f.dial()
+	url := "http://" + f.local + "/v1/sessions/" + id
+	send := func(method, url string, body []byte) (int, []byte, http.Header) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, url, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, data, resp.Header
+	}
+	code, data, _ := send("POST", url+"/files?name=%E5%9B%BE%20index.html", []byte("<html>"))
+	var file store.File
+	if err := json.Unmarshal(data, &file); err != nil || code != http.StatusCreated || file.Name != "图 index.html" || file.Size != 6 {
+		t.Fatalf("%d %s", code, data)
+	}
+	c.say(request{Session: id, Prompt: "look", Files: []string{file.ID}})
+	if e := c.expect("started"); len(e.Files) != 1 || e.Files[0] != file {
+		t.Errorf("%+v", e)
+	}
+	for c.next().Type != "done" {
+	}
+	var messages []store.Message
+	call(t, http.DefaultClient, "GET", url+"/messages", f.token, nil, &messages)
+	if len(messages) != 2 || len(messages[0].Files) != 1 || messages[1].Files != nil {
+		t.Errorf("%+v", messages)
+	}
+	if code, data, header := send("GET", url+"/files/"+file.ID, nil); code != 200 || string(data) != "<html>" || header.Get("Content-Type") != "text/html" || header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("%d %s %v", code, data, header)
+	}
+	c.say(request{Session: id, Prompt: "look", Files: []string{"nope"}})
+	if e := c.expect("rejected"); e.Error.Code != "no_file" {
+		t.Errorf("%+v", e)
+	}
+	c.say(request{Session: id})
+	if e := c.expect("rejected"); e.Error.Code != "bad_request" {
+		t.Errorf("%+v", e)
+	}
+	if code, data, _ := send("POST", url+"/files?name=x", make([]byte, maxFile+1)); code != http.StatusRequestEntityTooLarge || !strings.Contains(string(data), "too_large") {
+		t.Errorf("%d %s", code, data)
+	}
+	s, err := f.agent.Store.Session(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.agent.Home.Expand(s.Workspace), "a.svg"), []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, header := send("GET", url+"/picture?path=a.svg", nil); code != 200 || header.Get("Content-Type") != "image/svg+xml" {
+		t.Errorf("%d %v", code, header)
+	}
+	if code, data, _ := send("GET", url+"/picture?path=/etc/hosts", nil); code != http.StatusNotFound || !strings.Contains(string(data), "no_file") {
+		t.Errorf("%d %s", code, data)
+	}
+}
+
+func TestSessionsCanBeRenamedAndFound(t *testing.T) {
+	f := start(t)
+	id := f.session()
+	f.session()
+	if _, err := f.agent.Turn(t.Context(), id, "where is the heron?", orchestration.TurnOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + f.local + "/v1/sessions"
+	var s store.Session
+	if code := call(t, http.DefaultClient, "PATCH", url+"/"+id, f.token, map[string]string{"title": " Birds\n of  Kyoto ", "effort": "high"}, &s); code != 200 || s.Title != "Birds of Kyoto" || s.Effort != "high" {
+		t.Errorf("%d %+v", code, s)
+	}
+	if call(t, http.DefaultClient, "PATCH", url+"/"+id, f.token, map[string]string{"permissions": "deny-all"}, &s); s.Title != "Birds of Kyoto" || s.Effort != "high" {
+		t.Errorf("%+v", s)
+	}
+	var found []store.Found
+	if call(t, http.DefaultClient, "GET", url+"?q=Heron", f.token, nil, &found); len(found) != 1 || found[0].ID != id || found[0].Match != "echo where is the heron?" {
+		t.Errorf("%+v", found)
+	}
+	s = store.Session{}
+	if call(t, http.DefaultClient, "PATCH", url+"/"+id, f.token, map[string]string{"backend": "codex"}, &s); s.Backend != "codex" || s.Effort != "" {
+		t.Errorf("%+v", s)
 	}
 }

@@ -151,6 +151,9 @@ func (s *api) handler(remote bool) http.Handler {
 	v1.HandleFunc("PATCH /v1/sessions/{id}", s.changeSession)
 	v1.HandleFunc("POST /v1/sessions/{id}/backend", s.switchBackend)
 	v1.HandleFunc("POST /v1/sessions/{id}/turns", s.turn)
+	v1.HandleFunc("POST /v1/sessions/{id}/files", s.addFile)
+	v1.HandleFunc("GET /v1/sessions/{id}/files/{file}", s.file)
+	v1.HandleFunc("GET /v1/sessions/{id}/picture", s.picture)
 	v1.HandleFunc("GET /v1/memory", s.memory)
 	v1.HandleFunc("GET /v1/jobs", s.jobs)
 	v1.HandleFunc("GET /v1/settings", s.settings)
@@ -219,6 +222,9 @@ var problems = []struct {
 	{orchestration.ErrBusy, "busy", http.StatusConflict},
 	{errBadRequest, "bad_request", http.StatusBadRequest},
 	{orchestration.ErrNoPrompt, "bad_request", http.StatusBadRequest},
+	{orchestration.ErrNoFile, "no_file", http.StatusNotFound},
+	{orchestration.ErrFiles, "too_many_files", http.StatusBadRequest},
+	{errTooLarge, "too_large", http.StatusRequestEntityTooLarge},
 	{errPairingBusy, "busy", http.StatusTooManyRequests},
 	{errPairingClosed, "closed", http.StatusGone},
 	{execution.ErrTimeout, "timeout", http.StatusGatewayTimeout},
@@ -262,6 +268,15 @@ func limit(r *http.Request, fallback int) int {
 }
 
 func (s *api) sessions(w http.ResponseWriter, r *http.Request) {
+	if q := r.URL.Query().Get("q"); q != "" {
+		found, err := s.Agent.Store.Search(r.Context(), q, limit(r, 50))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, http.StatusOK, found)
+		return
+	}
 	list, err := s.Agent.Store.Sessions(r.Context(), limit(r, 50))
 	if err != nil {
 		fail(w, err)
@@ -271,7 +286,7 @@ func (s *api) sessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *api) createSession(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Workspace, Backend, Model, Permissions string }
+	var in struct{ Workspace, Backend, Model, Effort, Permissions string }
 	if err := read(w, r, maxBody, &in); err != nil {
 		fail(w, err)
 		return
@@ -283,7 +298,7 @@ func (s *api) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v, err := s.Agent.NewSession(r.Context(), orchestration.Options{
-		Workspace: in.Workspace, Backend: in.Backend, Model: in.Model, Permissions: in.Permissions, Origin: Origin})
+		Workspace: in.Workspace, Backend: in.Backend, Model: in.Model, Effort: in.Effort, Permissions: in.Permissions, Origin: Origin})
 	if err != nil {
 		fail(w, errors.Join(errBadRequest, err))
 		return
@@ -335,10 +350,14 @@ func (s *api) switchBackend(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, v)
 }
 
-// changeSession changes who answers in a session and what they may do, from the
-// next turn on. A backend without a model gets the configured one.
+// changeSession changes the title of a session, and from the next turn on who
+// answers in it and what they may do. A backend without a model gets the
+// configured one.
 func (s *api) changeSession(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Backend, Model, Permissions string }
+	var in struct {
+		orchestration.Settings
+		Backend, Model, Permissions string
+	}
 	if err := read(w, r, maxBody, &in); err != nil {
 		fail(w, err)
 		return
@@ -358,6 +377,9 @@ func (s *api) changeSession(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (in.Backend != "" || in.Model != "") {
 		v, err = s.Agent.SwitchBackend(r.Context(), v, cmp.Or(in.Backend, v.Backend), in.Model)
 	}
+	if err == nil && in.Settings != (orchestration.Settings{}) {
+		v, err = s.Agent.Change(r.Context(), v, in.Settings)
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -373,7 +395,7 @@ func (s *api) turn(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	in.Session = r.PathValue("id")
+	in.Session, in.Add = r.PathValue("id"), false // whoever waits for the answer needs a turn of their own
 	t, err := s.hub.Start(in.turn())
 	if err != nil {
 		fail(w, err)

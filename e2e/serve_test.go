@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,7 +122,7 @@ func (s *service) newSession(workspace string) string {
 type event struct {
 	Type, Session, Text, Machine string
 	Running                      map[string][]event
-	Tool                         struct{ ID, Name, Kind, Status string }
+	Tool                         struct{ ID, Name, Kind, Status, Detail, Result string }
 	Approval                     struct{ ID, Title, Detail, Kind, Grant, Answer string }
 	Message                      struct{ Text, Status string }
 	Error                        struct{ Code string }
@@ -294,6 +296,72 @@ func TestServe(t *testing.T) {
 	eventually(t, 40*time.Second, func() bool { return strings.Contains(m.run("job", "runs", "once"), "echo: REPORT") })
 	if n := strings.Count(m.run("job", "runs", "once"), "ok"); n != 1 {
 		t.Errorf("the job ran %d times", n)
+	}
+	s.stop()
+}
+
+// A picture of one pixel.
+const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+func (s *service) upload(session, name, base64Data string) string {
+	s.t.Helper()
+	data, err := base64.StdEncoding.DecodeString(base64Data)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var file struct{ ID string }
+	if code := s.call("POST", "/v1/sessions/"+session+"/files?name="+url.QueryEscape(name), string(data), &file); code != http.StatusCreated {
+		s.t.Fatalf("upload: %d", code)
+	}
+	return file.ID
+}
+
+// The user sends files, and more while the backend is at work.
+func TestFilesAndMessagesDuringATurn(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	s := m.serve("--listen", "127.0.0.1:0")
+	id, c := s.newSession(m.ws), s.stream()
+	file := s.upload(id, "a b.png", pixel)
+	c.say(`{"session":%q,"prompt":"LOOK","files":[%q]}`, id, file)
+	if _, seen := c.until("done"); !strings.HasSuffix(seen, "done:sees image/png of 70 bytes") {
+		t.Errorf("picture: %s", seen)
+	}
+	// It may be read without asking, unlike anything next to the session's files.
+	path := filepath.Join(m.home, "files", id, file, "a b.png")
+	c.say(`{"session":%q,"prompt":%q}`, id, "READ "+path)
+	if _, seen := c.until("done"); strings.Contains(seen, "approval") || !strings.HasSuffix(seen, "done:read allowed") {
+		t.Errorf("file: %s", seen)
+	}
+	c.say(`{"session":%q,"prompt":%q}`, id, "READ "+filepath.Join(m.home, "files", "another", "x.png"))
+	question, _ := c.until("approval")
+	c.say(`{"approval":%q,"answer":"deny"}`, question.Approval.ID)
+	c.until("done")
+
+	c.say(`{"session":%q,"prompt":"TAKE"}`, id)
+	c.until("started") // the backend is not there yet
+	c.say(`{"session":%q,"prompt":"and this","files":[%q],"add":true}`, id, file)
+	done, seen := c.until("done")
+	if !strings.Contains(seen, "waiting:and this") || !strings.Contains(seen, "added:and this text:\n\ntook: ") || !strings.HasSuffix(done.Message.Text, "and this+") {
+		t.Errorf("added: %s", seen)
+	}
+	var messages []struct{ Role, Text, Status string }
+	s.call("GET", "/v1/sessions/"+id+"/messages?after=6", "", &messages)
+	if len(messages) != 4 || messages[1].Text != "waiting" || messages[2].Text != "and this" || messages[3].Status != "complete" {
+		t.Errorf("messages: %+v", messages)
+	}
+
+	// An agent that cannot do that gets it afterwards.
+	s.call("PATCH", "/v1/sessions/"+id, `{"backend":"two"}`, nil)
+	c.say(`{"session":%q,"prompt":"TAKE"}`, id)
+	c.until("text")
+	c.say(`{"session":%q,"prompt":"SEEN and this","add":true}`, id)
+	c.until("waiting")
+	time.Sleep(time.Second)
+	c.say(`{"session":%q,"cancel":true}`, id)
+	c.until("done")
+	if _, seen := c.until("done"); seen != "started:SEEN and this text:yes done:yes" {
+		t.Errorf("afterwards: %s", seen)
 	}
 	s.stop()
 }

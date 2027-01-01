@@ -20,6 +20,8 @@ type request struct {
 	Retry   bool              `json:"retry"`   // replace the last prompt and its answer
 	Context string            `json:"context"` // what the user is looking at; for this turn only, not stored
 	Images  []execution.Image `json:"images"`
+	Files   []string          `json:"files"` // ids of files that were uploaded to the session
+	Add     bool              `json:"add"`   // to the turn that is running, if there is one
 	Cancel  bool              `json:"cancel"`
 
 	Approval string `json:"approval"` // id
@@ -27,7 +29,7 @@ type request struct {
 }
 
 func (r request) turn() orchestration.Request {
-	return orchestration.Request{Session: r.Session, Prompt: r.Prompt, Retry: r.Retry, Context: r.Context, Images: r.Images}
+	return orchestration.Request{Session: r.Session, Prompt: r.Prompt, Retry: r.Retry, Context: r.Context, Images: r.Images, Files: r.Files, Add: r.Add}
 }
 
 // event is an event as clients see it.

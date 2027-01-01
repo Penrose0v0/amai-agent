@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,10 @@ import (
 // approvalTimeout is how long a question waits for somebody to answer it.
 const approvalTimeout = 5 * time.Minute
 
+// addAgain is how long to wait before a backend that was not ready for a message
+// is given it again.
+const addAgain = time.Second
+
 // ErrNoPrompt means there is nothing to send.
 var ErrNoPrompt = errors.New("the prompt is empty")
 
@@ -27,12 +32,15 @@ type Event struct {
 	Tool     *execution.Tool     `json:"tool,omitempty"`
 	Approval *Approval           `json:"approval,omitempty"`
 	Message  *store.Message      `json:"message,omitempty"`
-	Err      error               `json:"-"` // why a turn failed; for people, whoever shows it words it
+	Files    []store.File        `json:"files,omitempty"` // that come with the prompt in text
+	Err      error               `json:"-"`               // why a turn failed; for people, whoever shows it words it
 }
 
-// Events of the hub itself, besides those of the execution layer.
+// Events of the hub itself, besides those of the execution layer. With
+// execution.EventAdded it says what was added: that which has waited longest.
 const (
 	EventStarted  execution.EventType = "started"  // a turn began; text is the prompt
+	EventWaiting  execution.EventType = "waiting"  // text is to be added to the turn, or becomes the next one
 	EventApproval execution.EventType = "approval" // a question, and later its answer
 	EventDone     execution.EventType = "done"     // the turn is over
 )
@@ -61,8 +69,18 @@ type Request struct {
 	Session string
 	Prompt  string
 	Retry   bool
+	// Add lets the prompt go to the turn that is running in the session.
+	// Otherwise the request fails if there is one.
+	Add     bool
 	Context string
 	Images  []execution.Image
+	Files   []string // ids
+}
+
+// prompt is a request that was accepted.
+type prompt struct {
+	text    string
+	options TurnOptions
 }
 
 // Listener hears everything that happens in all sessions. Hear must not block.
@@ -87,6 +105,10 @@ type Running struct {
 	Done   chan struct{} // closed when the fields below are set
 	Reply  store.Message
 	Err    error
+
+	waiting []prompt // to be added, or to follow
+	adding  bool     // somebody is at it
+	ended   context.Context
 
 	log  []Event                // since the turn began, for those who join later
 	open map[string]chan string // questions waiting for an answer, by id
@@ -153,49 +175,121 @@ func (h *Hub) Busy() bool {
 	return len(h.running) > 0
 }
 
-// Start begins a turn and returns without waiting for it.
+// Start begins a turn and returns without waiting for it. What is added to a
+// running one is accepted at once and waits until the backend takes it; if it
+// does not before the end of the turn, it is the next one.
 func (h *Hub) Start(in Request) (*Running, error) {
-	if strings.TrimSpace(in.Prompt) == "" {
-		return nil, ErrNoPrompt
-	}
 	s, err := h.agent.Store.Session(h.ctx, in.Session)
 	if err != nil {
 		return nil, err
 	}
+	files, err := h.agent.files(h.ctx, s.ID, in.Files)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Prompt) == "" && len(files) == 0 {
+		return nil, ErrNoPrompt
+	}
+	p := prompt{in.Prompt, TurnOptions{Context: in.Context, Images: in.Images, Files: files, Retry: in.Retry}}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return nil, context.Canceled
 	}
-	if h.running[s.ID] != nil {
+	r := h.running[s.ID]
+	if r == nil {
+		return h.start(s.ID, p), nil
+	}
+	if !in.Add || in.Retry {
 		return nil, ErrBusy
 	}
+	r.waiting = append(r.waiting, p)
+	h.publish(s.ID, Event{Type: EventWaiting, Text: p.text, Files: files})
+	if !r.adding {
+		r.adding = true
+		h.wg.Go(func() { h.add(s.ID, r) })
+	}
+	return r, nil
+}
+
+// start needs h.mu, and that nothing runs in the session.
+func (h *Hub) start(session string, p prompt) *Running {
 	ctx, cancel := context.WithCancel(h.ctx)
-	r := &Running{Cancel: cancel, open: map[string]chan string{}, Done: make(chan struct{})}
-	h.running[s.ID] = r
-	h.publish(s.ID, Event{Type: EventStarted, Text: in.Prompt})
+	ended, end := context.WithCancel(context.Background())
+	r := &Running{Cancel: cancel, open: map[string]chan string{}, Done: make(chan struct{}), ended: ended}
+	h.running[session] = r
+	h.publish(session, Event{Type: EventStarted, Text: p.text, Files: p.options.Files})
+	o := p.options
+	o.Emit = func(e execution.Event) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.publish(session, Event{Type: e.Type, Text: e.Text, Tool: e.Tool})
+	}
+	o.Approve = func(ctx context.Context, p execution.Permission) Decision { return h.ask(ctx, session, r, p) }
 	h.wg.Go(func() {
 		defer cancel()
-		r.Reply, r.Err = h.agent.Turn(ctx, s.ID, in.Prompt, TurnOptions{
-			Context: in.Context, Images: in.Images, Retry: in.Retry,
-			Emit: func(e execution.Event) {
-				h.mu.Lock()
-				defer h.mu.Unlock()
-				h.publish(s.ID, Event{Type: e.Type, Text: e.Text, Tool: e.Tool})
-			},
-			Approve: func(ctx context.Context, p execution.Permission) Decision { return h.ask(ctx, s.ID, r, p) },
-		})
-		end := Event{Type: EventDone, Err: r.Err}
+		r.Reply, r.Err = h.agent.Turn(ctx, session, p.text, o)
+		over := Event{Type: EventDone, Err: r.Err}
 		if r.Reply.Seq > 0 {
-			end.Message = &r.Reply
+			over.Message = &r.Reply
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		h.publish(s.ID, end)
-		delete(h.running, s.ID)
+		end()
+		h.publish(session, over)
+		delete(h.running, session)
 		close(r.Done)
+		if len(r.waiting) == 0 {
+			return
+		}
+		next := h.start(session, r.waiting[0])
+		for _, p := range r.waiting[1:] {
+			next.waiting = append(next.waiting, p)
+			h.publish(session, Event{Type: EventWaiting, Text: p.text, Files: p.options.Files})
+		}
+		if next.adding = len(next.waiting) > 0; next.adding {
+			h.wg.Go(func() { h.add(session, next) })
+		}
 	})
-	return r, nil
+	return r
+}
+
+// add gives the backend what is waiting, one after the other, for as long as the
+// turn runs.
+func (h *Hub) add(session string, r *Running) {
+	for {
+		h.mu.Lock()
+		if len(r.waiting) == 0 || r.ended.Err() != nil {
+			r.adding = false
+			h.mu.Unlock()
+			return
+		}
+		p := r.waiting[0]
+		h.mu.Unlock()
+		err := h.agent.Add(r.ended, session, p.text, p.options, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			r.waiting = r.waiting[1:]
+			h.publish(session, Event{Type: execution.EventAdded, Text: p.text, Files: p.options.Files})
+		})
+		wait := time.After(0)
+		switch {
+		case err == nil:
+		case errors.Is(err, errNotKept):
+			slog.Error("a message of the user is missing in the conversation", "session", session, "error", err)
+		case errors.Is(err, execution.ErrNoTurn):
+			wait = time.After(addAgain)
+		default: // then it has to wait for the end
+			if !errors.Is(err, errors.ErrUnsupported) {
+				slog.Warn("a message was not added to the turn", "session", session, "error", err)
+			}
+			wait = nil
+		}
+		select {
+		case <-wait:
+		case <-r.ended.Done():
+		}
+	}
 }
 
 // Cancel ends the turn that runs in a session, if there is one.

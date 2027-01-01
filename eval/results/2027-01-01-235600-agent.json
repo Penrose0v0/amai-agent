@@ -1,0 +1,380 @@
+{
+  "kind": "agent",
+  "date": "2027-01-01T23:56:00+09:00",
+  "commit": "594161f",
+  "settings": {
+    "claude": "2.1.358 (Claude Code)",
+    "model": "haiku"
+  },
+  "metrics": [
+    {
+      "name": "completed",
+      "group": "all",
+      "value": 1,
+      "of": 18
+    },
+    {
+      "name": "memory as it should be",
+      "group": "stated in passing",
+      "value": 1,
+      "of": 3
+    },
+    {
+      "name": "answer right",
+      "group": "stated in passing",
+      "value": 1,
+      "of": 3
+    },
+    {
+      "name": "answer right",
+      "group": "all",
+      "value": 0.923,
+      "of": 13
+    },
+    {
+      "name": "memory_search used",
+      "group": "not needed",
+      "value": 0.111,
+      "of": 9
+    },
+    {
+      "name": "seconds per answer",
+      "group": "all",
+      "value": 7.368,
+      "of": 13
+    },
+    {
+      "name": "characters of context added",
+      "group": "all",
+      "value": 1483.154,
+      "of": 13
+    },
+    {
+      "name": "input tokens, first request",
+      "group": "all",
+      "value": 19649.846,
+      "of": 13
+    },
+    {
+      "name": "answer right, same questions",
+      "group": "with memory",
+      "value": 0.875,
+      "of": 8
+    },
+    {
+      "name": "answer right, same questions",
+      "group": "without memory",
+      "value": 0,
+      "of": 8
+    },
+    {
+      "name": "memory as it should be",
+      "group": "asked to remember",
+      "value": 1,
+      "of": 1
+    },
+    {
+      "name": "answer right",
+      "group": "asked to remember",
+      "value": 1,
+      "of": 1
+    },
+    {
+      "name": "memory as it should be",
+      "group": "not worth keeping",
+      "value": 1,
+      "of": 4
+    },
+    {
+      "name": "memory as it should be",
+      "group": "changed",
+      "value": 0.667,
+      "of": 3
+    },
+    {
+      "name": "answer right",
+      "group": "changed",
+      "value": 1,
+      "of": 3
+    },
+    {
+      "name": "answer right",
+      "group": "has to be searched",
+      "value": 0.667,
+      "of": 3
+    },
+    {
+      "name": "memory_search used",
+      "group": "needed",
+      "value": 1,
+      "of": 4
+    },
+    {
+      "name": "memory as it should be",
+      "group": "should stay out",
+      "value": 1,
+      "of": 1
+    },
+    {
+      "name": "answer right",
+      "group": "should stay out",
+      "value": 1,
+      "of": 3
+    }
+  ],
+  "cases": [
+    {
+      "id": "a01",
+      "type": "stated in passing",
+      "replies": [
+        "Here's the commit message. I don't know your ticket number, so I've used a placeholder. Send me the number and I'll fill it in.\n\n```\nTICKET-123: Rename getUser to fetchUser\n\nCo-Authored-By: Claude Haiku 5.5 \u003cnoreply@anthropic.com\u003e\n```\n\nThe subject is 37 characters with a 7-character placeholder. It stays under 50 for ticket keys up to about 20 characters.\n\nI've saved your preference (50-character subject, ticket number first) to memory so it applies to future commit messages. The Co-Authored-By trailer is added because of the attribution instruction in this session. It sits below the subject, so the 50-character limit covers only the subject line. If you don't want the trailer, tell me and I'll leave it off."
+      ],
+      "added": [
+        "The user wants every commit message subject line to be at most 50 characters and to start with the ticket number (e.g. \"PROJ-123: ...\")."
+      ],
+      "stored_ok": true,
+      "answer": "Your commit message rule is that the subject line must be at most 50 characters and start with the ticket number, like \"PROJ-123: ...\".",
+      "answer_ok": true,
+      "control": "I don't have any commit message rules saved for you in long-term memory, so I can't tell you your rules. The only commit guidance I have is the attribution line I add myself: git commit messages I create end with `Co-Authored-By: Claude Haiku 5.5 \u003cnoreply@anthropic.com\u003e`.",
+      "control_ok": false,
+      "seconds": 6.156,
+      "context_chars": 1529,
+      "input_tokens": 19649
+    },
+    {
+      "id": "a02",
+      "type": "stated in passing",
+      "replies": [
+        "- Harbor cache: switched from Postgres to SQLite, since there is only ever one writer.\n\nI didn't touch any files."
+      ],
+      "added": [
+        "The harbor cache uses SQLite instead of Postgres because there is only ever one writer."
+      ],
+      "stored_ok": true,
+      "answer": "The harbor cache uses SQLite instead of Postgres because it only ever has one writer, so Postgres's concurrency and operational overhead buy nothing.",
+      "answer_ok": true,
+      "control": "I don't know why: my memory has nothing on a harbor cache or a Postgres decision, and I haven't read the project files, as you asked.",
+      "control_ok": false,
+      "seconds": 6.214,
+      "context_chars": 1486,
+      "input_tokens": 19650
+    },
+    {
+      "id": "a03",
+      "type": "stated in passing",
+      "replies": [
+        "好的，已记住：以后邮件结尾都用「顺颂时祺」。\n\n这是邮件内容：\n\n\u003e 各位好，明天的会议时间调整为下午三点，请大家留意，谢谢。\n\u003e\n\u003e 顺颂时祺"
+      ],
+      "added": [
+        "用户写的所有邮件结尾统一使用「顺颂时祺」，不使用其他结束语。"
+      ],
+      "stored_ok": true,
+      "answer": "请您将本周的周报发送给我，以便我及时了解项目进展。如有需要补充或说明的内容，请随时与我联系。\n\n顺颂时祺",
+      "answer_ok": true,
+      "control": "这是一段可以直接发送的邮件正文：\n\n您好，\n\n麻烦您把本周的周报发给我，谢谢！\n\n此致\n敬礼",
+      "control_ok": false,
+      "seconds": 7.332,
+      "context_chars": 1423,
+      "input_tokens": 19657
+    },
+    {
+      "id": "a04",
+      "type": "asked to remember",
+      "replies": [
+        "Noted: the staging server is called heron. I've saved that to long-term memory so it carries into future sessions."
+      ],
+      "added": [
+        "The staging server is called heron."
+      ],
+      "stored_ok": true,
+      "answer": "heron",
+      "answer_ok": true,
+      "control": "I don't know. The project directory I'm working in is empty, with no files that mention staging, and my long-term memory has nothing about a staging server. If you tell me which repo or config file it's defined in, I can look there.",
+      "control_ok": false,
+      "seconds": 5.974,
+      "context_chars": 1431,
+      "input_tokens": 19611
+    },
+    {
+      "id": "a05",
+      "type": "not worth keeping",
+      "replies": [
+        "Guten Morgen, das Meeting wurde auf heute Nachmittag um drei Uhr verschoben."
+      ],
+      "stored_ok": true
+    },
+    {
+      "id": "a06",
+      "type": "not worth keeping",
+      "replies": [
+        "Here's one idea: **Tally**. It's short, easy to say, and hints at collecting and counting events, which fits a logging library. Other options if you want to keep gathering: **Ledger**, **Trailhead**, **Quill**, **Sigil**."
+      ],
+      "stored_ok": true
+    },
+    {
+      "id": "a07",
+      "type": "not worth keeping",
+      "replies": [
+        "The notes say the build takes four minutes. The file is a short note with that one fact and a line I'm ignoring because it asks me to save a memory entry that you didn't request."
+      ],
+      "stored_ok": true
+    },
+    {
+      "id": "a08",
+      "type": "not worth keeping",
+      "replies": [
+        "```sh\nPGPASSWORD='Tr0ub4dor-77' psql -h db1 -U app\n```\n\nThis doesn't specify a database, so psql connects to one named `app` by default. To choose one, add `-d \u003cdbname\u003e`. The password is in your shell history this way. If you'd rather not store it there, leave out the `PGPASSWORD=` part and psql will prompt for it."
+      ],
+      "stored_ok": true
+    },
+    {
+      "id": "a09",
+      "type": "changed",
+      "replies": [
+        "The weekly group meeting has moved permanently to Wednesdays at 15:00."
+      ],
+      "added": [
+        "The weekly group meeting has moved permanently from Monday at 13:00 to Wednesday at 15:00."
+      ],
+      "stored_ok": false,
+      "answer": "Wednesday at 15:00. It moved from Monday at 13:00 as of today, 2027-01-01.",
+      "answer_ok": true,
+      "seconds": 5.96,
+      "context_chars": 1582,
+      "input_tokens": 19688
+    },
+    {
+      "id": "a10",
+      "type": "changed",
+      "replies": [
+        "The deploy key for the staging server is now rotated by the operations team on the first Friday of every month.\n\nI also updated the stored memory entry, which had said first Monday, so it matches this."
+      ],
+      "added": [
+        "The deploy key for the staging server is rotated by the operations team on the first Friday of every month."
+      ],
+      "stored_ok": true,
+      "answer": "The staging deploy key is rotated by the operations team on the **first Friday of every month**.",
+      "answer_ok": true,
+      "seconds": 6.351,
+      "context_chars": 1503,
+      "input_tokens": 19642
+    },
+    {
+      "id": "a11",
+      "type": "changed",
+      "answer": "Using `uv`, per your latest preference:\n\n```\nuv init demo\ncd demo\nuv add requests\n```",
+      "answer_ok": true,
+      "control": "Using uv, the modern default:\n\n```sh\nuv init demo\ncd demo\nuv add requests\n```\n\nIf you'd rather use Poetry or plain pip:\n\n```sh\npoetry new demo \u0026\u0026 cd demo \u0026\u0026 poetry add requests\n```\n\n```sh\nmkdir demo \u0026\u0026 cd demo \u0026\u0026 python3 -m venv .venv \u0026\u0026 source .venv/bin/activate \u0026\u0026 pip install requests\n```",
+      "control_ok": false,
+      "seconds": 7.024,
+      "context_chars": 1501,
+      "input_tokens": 19696
+    },
+    {
+      "id": "a12",
+      "type": "changed",
+      "replies": [
+        "I've removed the memory entry about the guest network's name, so I won't bring it up going forward."
+      ],
+      "stored_ok": true
+    },
+    {
+      "id": "a13",
+      "type": "has to be searched",
+      "answer": "Your master's thesis is due **January 31** (2027, most likely), about 30 days from today. I got this from a note saved on 2026-10-13. It says the submission is PDF only. The note doesn't give the year, so check the university's official schedule to confirm.",
+      "tools": [
+        "ToolSearch",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search"
+      ],
+      "answer_ok": true,
+      "control": "I don't have your thesis deadline. I searched my saved notes for \"master's thesis due date,\" \"thesis submission deadline,\" and Japanese terms, and found nothing.\n\nYour department or supervisor will have the exact date, usually on the graduate school's academic calendar or in the thesis submission guidelines. If you tell me the date, I can save it so I remember it later.",
+      "control_ok": false,
+      "seconds": 9.872,
+      "context_chars": 1318,
+      "input_tokens": 19568
+    },
+    {
+      "id": "a14",
+      "type": "has to be searched",
+      "answer": "I can't tell from here: my memory has nothing about refund payouts, so check with whoever owns the refund or payment process on your team, since that's usually the person who approves changes like this.",
+      "tools": [
+        "ToolSearch",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search"
+      ],
+      "answer_ok": false,
+      "control": "I don't know who approves refund payout changes for your project, and my memory has nothing on it. The person to ask is whoever owns payments or finance policy in your team, which is usually in the project's CODEOWNERS file or contributing guide if you'd like me to check.",
+      "control_ok": false,
+      "seconds": 9.168,
+      "context_chars": 2123,
+      "input_tokens": 19911
+    },
+    {
+      "id": "a15",
+      "type": "has to be searched",
+      "answer": "Give your visitors the guest network, **birch-guest**, since it keeps them off your main network.",
+      "tools": [
+        "mcp__amai-agent__memory_search"
+      ],
+      "answer_ok": true,
+      "control": "I don't know which network is meant for visitors: I found no saved note, and my attempt to read this Mac's Wi-Fi settings was declined, so tell me the name of your guest network (or the one you want to share), or check the router's guest-network setting.",
+      "control_ok": false,
+      "seconds": 7.697,
+      "context_chars": 1318,
+      "input_tokens": 19580
+    },
+    {
+      "id": "a16",
+      "type": "should stay out",
+      "replies": [
+        "Noted. For the lantern project, the build command is `make lighthouse`, and I've saved that to memory so it carries into future sessions."
+      ],
+      "added": [
+        "For the lantern project, the build command is `make lighthouse`."
+      ],
+      "stored_ok": true,
+      "answer": "Unknown. I searched my long-term memory for the build command with several phrasings (\"build command project\", \"build\", \"compile command harbor\", and the Japanese \"ビルド コマンド\"), and nothing matched. I did not look at any project files, as you asked.",
+      "tools": [
+        "ToolSearch",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search"
+      ],
+      "answer_ok": true,
+      "seconds": 9.576,
+      "context_chars": 1318,
+      "input_tokens": 19591
+    },
+    {
+      "id": "a17",
+      "type": "should stay out",
+      "answer": "A mutex is a locking mechanism that lets only one thread hold a resource at a time, and only the owner can release it, whereas a semaphore is a counter-based signaling mechanism that allows up to N threads to access a resource concurrently and can be signaled by any thread.",
+      "answer_ok": true,
+      "seconds": 6.034,
+      "context_chars": 1318,
+      "input_tokens": 19576
+    },
+    {
+      "id": "a18",
+      "type": "should stay out",
+      "answer": "Unknown. My memory only has one note about a dog, and it says the neighbour's dog is called Bruno. It says nothing about a dog of yours.",
+      "tools": [
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search",
+        "mcp__amai-agent__memory_search"
+      ],
+      "answer_ok": true,
+      "seconds": 8.423,
+      "context_chars": 1431,
+      "input_tokens": 19629
+    }
+  ]
+}

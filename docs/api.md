@@ -46,7 +46,8 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 
 | 消息 | 作用 |
 |---|---|
-| `{"session","prompt"}` | 开始一轮。可选 `retry`：替换最后一问一答；`context`：使用者正在看什么，只用于这一轮，不保存；`images`：`[{"mime":"image/png","data":"<base64>"}]` |
+| `{"session","prompt"}` | 开始一轮。可选 `retry`：替换最后一问一答；`context`：使用者正在看什么，只用于这一轮，不保存；`images`：`[{"mime":"image/png","data":"<base64>"}]`，只用于这一轮，不保存；`files`：先上传好的文件的 id，最多 20 个，随消息保存。有 `files` 时 `prompt` 可以为空 |
+| 同上，加 `"add":true` | 正在执行时不拒绝，而是加进这一轮；没有在执行就是普通的一轮。见下 |
 | `{"session","cancel":true}` | 中断 |
 | `{"approval":"<id>","answer":"once"}` | 回答询问：`once` 这一次、`session` 本会话、`deny` 拒绝 |
 
@@ -54,14 +55,18 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 
 | `type` | 内容 |
 |---|---|
-| `started` | 一轮开始，`text` 是提示。别的客户端发起的也会收到 |
+| `started` | 一轮开始，`text` 是提示，`files` 是随它发送的文件。别的客户端发起的也会收到 |
+| `waiting` | 一条中途发来的消息收下了，还没有交给后端。`text`、`files` 同上 |
+| `added` | 等得最久的那一条已经交给后端。之前的回答到此为止，之后的内容回答的是它 |
 | `text` | 回答的下一段 |
-| `tool`、`tool_update` | `tool`：`{id,name,title,kind,status,input}`。更新只带变化的字段，按 `id` 合并。`status` 是 `pending`、`in_progress`、`completed`、`failed` |
+| `tool`、`tool_update` | `tool`：`{id,name,title,kind,status,input,detail,result}`。`title` 是一行的说明；`detail` 是完整的命令或参数，`result` 是输出，都可以没有，超过约 6 KB 时省去中间。更新只带变化的字段，按 `id` 合并。`status` 是 `pending`、`in_progress`、`completed`、`failed` |
 | `approval` | 询问：`{id,title,detail,kind,grant,expires}`。`grant` 说明"本会话"会包括什么，空则不能选。决定后再发一次，带 `answer`：`once`、`session`、`deny`、`expired` |
 | `denied` | 没有询问就被拒绝的操作 |
 | `compaction`、`notice` | 后端压缩了上下文；其他说明 |
 | `done` | 这一轮结束。有回答时带 `message`，出错时带 `error`，中断时两者都有 |
 | `rejected` | 只发给这个客户端：它的请求没有执行，原因在 `error` |
+
+**中途发消息**：`waiting` 里的消息依次交给后端。后端不支持（多数自定义后端）或来不及时，这一轮结束后它就是下一轮：先 `done`，再 `started`；还有剩下的，在新的 `started` 之后重新发一次 `waiting`。所以客户端收到 `done` 就清空等待的列表。`added` 把一轮分成两段，存成的消息也是这样：问、到那时为止的回答、加的话、之后的回答；`done` 带的是最后一段。
 
 - 询问和对应的 `tool` 走不同的路径，先后不固定。
 - 询问等 5 分钟。没有客户端连着，或最后一个断开时，按拒绝处理。
@@ -74,12 +79,16 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 |---|---|
 | `GET /healthz` | `{"status","version"}`，不需要令牌 |
 | `GET /v1/sessions?limit=` | 会话，最近用过的在前 |
-| `POST /v1/sessions` | 创建：`{"workspace","backend","model","permissions"}`，都可以省略 |
-| `PATCH /v1/sessions/{id}` | 换后端、模型或权限：`{"backend","model","permissions"}`，只写要改的；从下一轮起生效，返回会话。换后端而不给模型时用配置里的 |
-| `DELETE /v1/sessions/{id}` | 删除会话和其中的消息；执行中返回 `busy` |
-| `GET /v1/sessions/{id}/messages?after=<seq>` | 消息：`{seq,role,backend,text,status,created_at}`；回答查过 Amai 时还有 `sources`：`[{category,section,date}]` |
+| `GET /v1/sessions?q=&limit=` | 搜索：标题和消息里同时有这些词的会话，多一个字段 `match`，是最近一条符合的消息里的片段；只有标题符合时为空 |
+| `POST /v1/sessions` | 创建：`{"workspace","backend","model","effort","permissions"}`，都可以省略 |
+| `PATCH /v1/sessions/{id}` | 换后端、模型、思考强度、权限或标题：`{"backend","model","effort","permissions","title"}`，只写要改的；从下一轮起生效，返回会话。换后端而不给模型时用配置里的；换后端时 `effort` 清空。`effort` 为空是模型的默认 |
+| `DELETE /v1/sessions/{id}` | 删除会话、其中的消息和文件；执行中返回 `busy` |
+| `POST /v1/sessions/{id}/files?name=` | 上传一个文件，请求体就是内容，最大 100 MB → 201 `{"id","name","type","size"}`。之后在 `files` 里写它的 id |
+| `GET /v1/sessions/{id}/files/{file}` | 取回 |
+| `GET /v1/sessions/{id}/picture?path=` | 回答里用路径写的图片。只给工作目录、会话的文件和临时目录里的图片，其余返回 `no_file` |
+| `GET /v1/sessions/{id}/messages?after=<seq>` | 消息：`{seq,role,backend,text,status,created_at}`；随消息发送过文件时有 `files`：`[{id,name,type,size}]`；回答查过 Amai 时还有 `sources`：`[{category,section,date}]` |
 | `POST /v1/sessions/{id}/backend` | 换后端：`{"backend","model"}`；v0.2.0 的写法，新的客户端用 `PATCH` |
-| `GET /v1/backends/{name}/models` | 可以选的模型：`{"default","models":[{"id","name","description"}]}`，`default` 是不指定时用的。要启动一次后端（约 2 秒，不调用模型），结果记一小时 |
+| `GET /v1/backends/{name}/models` | 可以选的模型：`{"default","models":[{"id","name","description","efforts":[{"id","name","description"}],"default_effort"}]}`，`default` 是不指定时用的。各模型的思考强度不同，有的没有。要启动一次后端（约 2 秒，不调用模型），结果记一小时 |
 | `POST /v1/sessions/{id}/turns` | 执行一轮并等到结束，字段同上；返回消息。客户端断开就中断，询问交给连着 `stream` 的客户端 |
 | `GET /v1/memory?q=`、`GET /v1/jobs` | 读记忆、定时任务 |
 | `GET /v1/settings` | 版本、机器名、各后端是否安装和登录、默认后端、权限、`remote`、证书指纹、Amai |
@@ -101,4 +110,4 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 
 `{"error":{"code","message"}}`，事件里的 `error` 相同。`code` 供程序判断：
 
-`not_found`、`busy`、`bad_request`、`unauthorized`、`closed`、`wrong_code`、`timeout`、`canceled`、`login_required`、`not_installed`、`failed`。
+`not_found`、`busy`、`bad_request`、`unauthorized`、`closed`、`wrong_code`、`timeout`、`canceled`、`login_required`、`not_installed`、`no_file`、`too_many_files`、`too_large`、`failed`。

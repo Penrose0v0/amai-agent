@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // model stands in for the models of Claude Code and Codex, so that the real
@@ -21,10 +23,13 @@ import (
 //	MCP <server>/<tool> <json>   calls the tool and answers with its result
 //	READ <path>                  reads a file, by the backend's own means
 //	WRITE <path>                 writes one
+//	RUN <command>                runs a shell command
 //	SEEN <text>                  answers yes or no: is that in its context?
+//	LOOK                         says how many pictures it was given
+//	EFFORT                       says how much it was told to think
 type model struct{ t *testing.T }
 
-var directive = regexp.MustCompile(`(?m)^(MCP|READ|WRITE|SEEN) (.+)$`)
+var directive = regexp.MustCompile(`(?m)^(MCP|READ|WRITE|RUN|SEEN|LOOK|EFFORT)(?: (.+))?$`)
 
 // decide returns either an answer or the tool to call. said are the texts and
 // results of the conversation in their order.
@@ -49,6 +54,17 @@ func (m model) decide(body string, said []utterance) (answer, server, tool strin
 			return "yes", "", "", nil
 		}
 		return "no", "", "", nil
+	case verb == "LOOK":
+		return fmt.Sprintf("pictures: %d", strings.Count(body, `"type":"image"`)+strings.Count(body, `"type":"input_image"`)), "", "", nil
+	case verb == "EFFORT":
+		var in struct {
+			Output    struct{ Effort string } `json:"output_config"`
+			Reasoning struct{ Effort string }
+		}
+		_ = json.Unmarshal([]byte(body), &in)
+		return "effort: " + in.Output.Effort + in.Reasoning.Effort, "", "", nil
+	case verb == "RUN":
+		return "", "", "$" + rest, nil
 	case verb == "READ":
 		return "", "", rest, nil
 	case verb == "WRITE":
@@ -131,6 +147,9 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if path, ok := strings.CutPrefix(tool, "+"); ok {
 					name, args = "Write", mustJSON(m.t, map[string]string{"file_path": path, "content": "x"})
 				}
+				if command, ok := strings.CutPrefix(tool, "$"); ok {
+					name, args = "Bash", mustJSON(m.t, map[string]string{"command": command, "description": "Does it"})
+				}
 			}
 			block = map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_%d", len(said)), "name": name, "input": map[string]any{}}
 			delta, stop = map[string]any{"type": "input_json_delta", "partial_json": string(args)}, "tool_use"
@@ -153,7 +172,7 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer, server, tool, args := "ok", "", "", json.RawMessage(nil)
-		if len(in.Tools) > 3 {
+		if len(in.Tools) > 3 || strings.Contains(string(data), `"type":"additional_tools"`) {
 			answer, server, tool, args = m.decide(string(data), said)
 		}
 		item := map[string]any{"type": "message", "id": "m", "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": answer}}}
@@ -165,6 +184,9 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				item["name"], item["arguments"] = "exec_command", string(mustJSON(m.t, map[string]string{"cmd": "cat " + tool}))
 				if path, ok := strings.CutPrefix(tool, "+"); ok {
 					item["arguments"] = string(mustJSON(m.t, map[string]string{"cmd": "echo x > " + path}))
+				}
+				if command, ok := strings.CutPrefix(tool, "$"); ok {
+					item["arguments"] = string(mustJSON(m.t, map[string]string{"cmd": command}))
 				}
 			}
 		}
@@ -189,6 +211,16 @@ func TestBackends(t *testing.T) {
 	m := newMachine(t)
 	fake := httptest.NewServer(model{t})
 	t.Cleanup(fake.Close)
+	prepareBackends(t, m, fake.URL)
+	s := m.serve("--listen", "127.0.0.1:0")
+	defer s.stop() // after the group, which waits for its tests
+
+	t.Run("with", func(t *testing.T) { testBackends(t, m, s) })
+}
+
+// prepareBackends points both at the model at url.
+func prepareBackends(t *testing.T, m *machine, url string) {
+	t.Helper()
 	codex := filepath.Join(m.home, "backends", "codex")
 	if err := os.MkdirAll(codex, 0o700); err != nil {
 		t.Fatal(err)
@@ -206,7 +238,7 @@ MODEL_PROVIDER = "fake"
 [mcp.probe]
 command = [%q, "mcp"]
 approve = ["look", "environment"]
-`, fake.URL, filepath.Join(m.user, "claude"), bin("mock-acp")),
+`, url, filepath.Join(m.user, "claude"), bin("mock-acp")),
 		filepath.Join(codex, "config.toml"): fmt.Sprintf(`cli_auth_credentials_store = "file"
 model = "gpt-5.4"
 model_provider = "fake"
@@ -215,16 +247,12 @@ name = "fake"
 base_url = "%s/v1"
 wire_api = "responses"
 requires_openai_auth = false
-`, fake.URL),
+`, url),
 	} {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s := m.serve("--listen", "127.0.0.1:0")
-	defer s.stop() // after the group, which waits for its tests
-
-	t.Run("with", func(t *testing.T) { testBackends(t, m, s) })
 }
 
 func testBackends(t *testing.T, m *machine, s *service) {
@@ -258,6 +286,7 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			}
 			var session struct{ ID string }
 			s.call("POST", "/v1/sessions", fmt.Sprintf(`{"workspace":%q,"backend":%q}`, m.ws, backend), &session)
+			testSending(t, m, s, backend)
 			// The backend judges by itself only when told to, also while it is still
 			// running from a turn in which it was.
 			for i, c := range []struct {
@@ -335,4 +364,55 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			}
 		}
 	})
+}
+
+// testSending is about how much the model thinks, what it is shown, and what the
+// user says while a command runs.
+func testSending(t *testing.T, m machine, s service, backend string) {
+	t.Helper()
+	c := s.stream()
+	create := func(more string) string {
+		var session struct{ ID string }
+		s.call("POST", "/v1/sessions", fmt.Sprintf(`{"workspace":%q,"backend":%q,%s}`, m.ws, backend, more), &session)
+		return session.ID
+	}
+	model := map[string]string{"claude": "opus", "codex": "gpt-6.2-sol"}[backend]
+	id := create(fmt.Sprintf(`"model":%q`, model))
+	say := func(format string, args ...any) string {
+		t.Helper()
+		c.say(format, args...)
+		done, _ := c.untilIn(id, "done")
+		return done.Message.Text
+	}
+	for _, effort := range []string{"high", "low"} { // the second one while it is warm
+		s.call("PATCH", "/v1/sessions/"+id, fmt.Sprintf(`{"effort":%q}`, effort), nil)
+		if got := say(`{"session":%q,"prompt":"EFFORT"}`, id); !strings.HasSuffix(got, "effort: "+effort) {
+			t.Errorf("effort %s: %s", effort, got)
+		}
+	}
+	file := s.upload(id, "pixel.png", pixel)
+	if got := say(`{"session":%q,"prompt":"LOOK","files":[%q]}`, id, file); !strings.HasSuffix(got, "pictures: 1") {
+		t.Errorf("picture: %s", got)
+	}
+
+	id = create(`"permissions":"approve-all"`) // on the model that runs commands in the way that ours knows
+	file = s.upload(id, "pixel.png", pixel)
+	began := time.Now()
+	c.say(`{"session":%q,"prompt":"RUN echo begun; sleep 60"}`, id)
+	c.untilIn(id, "tool")
+	c.say(`{"session":%q,"prompt":"LOOK","files":[%q],"add":true}`, id, file)
+	done, seen := c.untilIn(id, "done")
+	if took := time.Since(began); !strings.Contains(seen, "added:LOOK") || !strings.HasSuffix(done.Message.Text, "pictures: 1") || took > 40*time.Second {
+		t.Errorf("added after %s: %s", took, seen)
+	}
+	c.say(`{"session":%q,"prompt":"RUN echo one; echo two"}`, id)
+	var detail, result string
+	for e := c.next(); e.Type != "done"; e = c.next() {
+		if e.Session == id {
+			detail, result = cmp.Or(e.Tool.Detail, detail), cmp.Or(e.Tool.Result, result)
+		}
+	}
+	if result != "one\ntwo" || detail == "" {
+		t.Errorf("command: %q, %q", detail, result)
+	}
 }

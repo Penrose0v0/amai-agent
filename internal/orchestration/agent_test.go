@@ -3,6 +3,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,12 +26,24 @@ type fakeLayer struct {
 	exec   string
 	execIn string
 	during func(execution.Turn) // what happens before the answer
+	steer  error
+	emit   func(execution.Event) // of the turn
+}
+
+func (f *fakeLayer) Steer(_ context.Context, _ execution.Session, text string, images []execution.Image) error {
+	if f.steer == nil {
+		f.sent = append(f.sent, text)
+		f.turns = append(f.turns, execution.Turn{Text: text, Images: images})
+		f.emit(execution.Event{Type: execution.EventAdded})
+	}
+	return f.steer
 }
 
 func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {
 	resume, text := t.Resume, t.Text
 	f.turns = append(f.turns, t)
 	f.sent, f.names, f.resume = append(f.sent, text), append(f.names, s.Backend+"/"+s.Name), append(f.resume, resume)
+	f.emit = t.Emit
 	if f.during != nil {
 		f.during(t)
 	}
@@ -38,10 +51,6 @@ func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.T
 		return f.reply(len(f.sent), resume)
 	}
 	return execution.Result{Text: "ok", StopReason: "end_turn", SessionID: "native-" + s.Backend}, nil
-}
-
-func (f *fakeLayer) Steer(context.Context, execution.Session, string, []execution.Image) error {
-	return execution.ErrNoTurn
 }
 
 func (f *fakeLayer) Exec(_ context.Context, _ execution.Session, text string) (execution.Result, error) {
@@ -424,5 +433,56 @@ func TestAnswersNameTheirSources(t *testing.T) {
 	}
 	if len(list) != 4 || !slices.Equal(list[1].Sources, want) || list[0].Sources != nil || list[3].Sources != nil {
 		t.Errorf("stored %+v", list)
+	}
+}
+
+func TestWhatIsAddedSplitsTheTurn(t *testing.T) {
+	a, f, s := setup(t)
+	file := addFile(t, a, s, "x.txt", []byte("text"))
+	add := func(prompt string, o TurnOptions) error {
+		return a.Add(t.Context(), s.ID, prompt, o, func() { f.sent = append(f.sent, "added") })
+	}
+	if err := add("too early", TurnOptions{}); !errors.Is(err, execution.ErrNoTurn) {
+		t.Fatal(err)
+	}
+	f.during = func(turn execution.Turn) {
+		turn.Emit(execution.Event{Type: execution.EventText, Text: "Working on it. "})
+		f.steer = execution.ErrNoTurn
+		if err := add("not ready", TurnOptions{}); !errors.Is(err, execution.ErrNoTurn) {
+			t.Error(err)
+		}
+		f.steer = nil
+		if err := add("in blue", TurnOptions{Files: []store.File{file}, Context: "a window"}); err != nil {
+			t.Error(err)
+		}
+		if err := add("and round", TurnOptions{}); err != nil {
+			t.Error(err)
+		}
+		turn.Emit(execution.Event{Type: execution.EventText, Text: "\n\nBlue and round."})
+	}
+	m, err := a.Turn(t.Context(), s.ID, "draw something", TurnOptions{})
+	if err != nil || m.Text != "Blue and round." {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if got := f.sent[len(f.sent)-4:]; !strings.Contains(got[0], "x.txt (text/plain") || !strings.Contains(got[0], "a window") || !strings.HasSuffix(got[0], "\n\nin blue") || got[2] != "and round" || got[3] != "added" {
+		t.Errorf("sent %q", got)
+	}
+	messages, err := a.Store.Messages(t.Context(), s.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range messages {
+		got = append(got, fmt.Sprintf("%s %s %s %d", m.Role, m.Text, m.Status, len(m.Files)))
+	}
+	want := []string{"user draw something complete 0", "assistant Working on it. complete 0", "user in blue complete 1", "user and round complete 0", "assistant Blue and round. complete 0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("messages %q", got)
+	}
+	// The backend saw all of it.
+	f.during = nil
+	turn(t, a, s, "thanks")
+	if f.last() != "thanks" {
+		t.Errorf("sent again:\n%s", f.last())
 	}
 }

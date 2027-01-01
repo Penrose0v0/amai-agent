@@ -11,6 +11,8 @@
 
 Claude Code 会照常把会话记录存在 `~/.claude/projects` 里，Codex 存在 `backends/codex` 里；删掉不影响这里的会话。
 
+各后端都能选思考强度，能选的级别随模型变化；没有选就是模型的默认。一轮进行中发来的消息，这三个后端马上就能看到；自定义后端要声明支持 `_session/steering`，否则等这一轮结束。
+
 `amai-agent logout <后端>` 删除这里的登录。Claude 的令牌要在 claude.ai 的设置里撤销才真正失效。
 
 后端自己的设置、hooks、MCP、技能和插件不加载，原因见[权限](architecture.md#权限)。MCP 和技能在这里配置一次，各后端相同，见下。

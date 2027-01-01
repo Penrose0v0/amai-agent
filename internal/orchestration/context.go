@@ -35,6 +35,12 @@ const preambleText = `
 Your long-term memory is kept by Amai Agent and shared by every backend this conversation may run on. Use the amai-agent MCP tools: memory_search to look something up, memory_write to keep a durable fact, preference, decision or lesson, memory_update and memory_delete to correct it. Entries that share words with a message are added to it automatically; an entry in other words or another language is not. So before you say that you do not know something about the user, their projects, or what was decided earlier, use memory_search; if that finds nothing, try once or twice more with synonyms or in another language the user writes in. Do not write memory files of your own. Do not store secrets, guesses, or details that only matter to the current task.
 `
 
+// picturesText is about what Picture can show.
+const picturesText = `
+# Showing pictures
+The user sees pictures in your answers: write ![what it shows](/absolute/path.png) for a PNG, JPEG, GIF, WebP or SVG file in the workspace or a temporary directory. Do that when you made a picture for them or when one answers the question, instead of only saying where the file is.
+`
+
 // machineText takes the name of this computer. The user often is at another one
 // and talks about what is there.
 const machineText = `
@@ -53,11 +59,11 @@ The user may let you use their own devices through Amai: see what is on screen n
 // message decides what to send for a prompt. A slash command only works as the
 // very first characters, so it goes out alone and any new context waits for the
 // next turn; a session that knows nothing yet gets its context regardless.
-func (a *Agent) message(ctx context.Context, s store.Session, workspace, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
-	if strings.HasPrefix(prompt, "/") && native.SessionID != "" && len(missedBy(native, history)) == 0 {
+func (a *Agent) message(ctx context.Context, s store.Session, workspace, scope string, native store.Native, history []store.Message, prompt string, o TurnOptions) (string, map[string]string, error) {
+	if strings.HasPrefix(prompt, "/") && len(o.Files) == 0 && native.SessionID != "" && len(missedBy(native, history)) == 0 {
 		return prompt, native.Injected, nil
 	}
-	return a.compose(ctx, s, workspace, scope, native, history, prompt, now)
+	return a.compose(ctx, s, workspace, scope, native, history, prompt, o)
 }
 
 func missedBy(native store.Native, history []store.Message) []store.Message {
@@ -73,13 +79,14 @@ func missedBy(native store.Native, history []store.Message) []store.Message {
 // compose builds the text sent to the backend: what it does not know yet,
 // what the user is looking at now, and the user's prompt. It returns the updated
 // set of injected items.
-func (a *Agent) compose(ctx context.Context, s store.Session, workspace, scope string, native store.Native, history []store.Message, prompt, now string) (string, map[string]string, error) {
+func (a *Agent) compose(ctx context.Context, s store.Session, workspace, scope string, native store.Native, history []store.Message, prompt string, o TurnOptions) (string, map[string]string, error) {
 	injected := maps.Clone(native.Injected)
 	var b strings.Builder
 	fresh := injected[preambleKey] == ""
 	if fresh {
 		injected[preambleKey] = "1"
 		b.WriteString(preambleText)
+		b.WriteString(picturesText)
 		fmt.Fprintf(&b, machineText, a.Machine)
 		if a.Config.Amai.Enabled {
 			b.WriteString(amaiText)
@@ -112,17 +119,26 @@ func (a *Agent) compose(ctx context.Context, s store.Session, workspace, scope s
 	}
 	writeMemories(&b, "Possibly relevant memory", recalled, a.Config.Memory.RecallChars, injected)
 
-	writeHandoff(&b, s.ID, missedBy(native, history), a.Config.Handoff.Chars)
+	a.writeHandoff(&b, s.ID, missedBy(native, history), a.Config.Handoff.Chars)
+	a.writeSent(&b, s.ID, o)
+	return withContext(b.String(), prompt), injected, nil
+}
 
-	if now = strings.TrimSpace(now); now != "" {
+// writeSent describes what comes with a prompt besides its text.
+func (a *Agent) writeSent(b *strings.Builder, sessionID string, o TurnOptions) {
+	if len(o.Files) > 0 {
+		b.WriteString("\n# Files from the user\nSent with the message below and kept on this computer. You may read them without asking; make changes in a copy, in the workspace. The pictures among them are also part of the message, in this order.\n" + a.list(sessionID, o.Files))
+	}
+	if now := strings.TrimSpace(o.Context); now != "" {
 		b.WriteString("\n# What the user is looking at\nRead from the user's device as they sent the message below. It replaces what earlier messages said about it.\n" + now + "\n")
 	}
+}
 
-	if b.Len() == 0 {
-		return prompt, injected, nil
+func withContext(body, prompt string) string {
+	if body == "" {
+		return prompt
 	}
-	body := strings.ReplaceAll(b.String(), closeTag, "[/amai-agent-context]")
-	return openTag + "\n" + contextHeader + body + closeTag + "\n\n" + prompt, injected, nil
+	return openTag + "\n" + contextHeader + strings.ReplaceAll(body, closeTag, "[/amai-agent-context]") + closeTag + "\n\n" + prompt
 }
 
 // writeMemories lists entries the backend has not been given in their current
@@ -156,7 +172,7 @@ func writeMemories(b *strings.Builder, heading string, entries []memory.Entry, b
 
 // writeHandoff gives a backend the part of the conversation that happened
 // elsewhere: on another backend, on another machine, or in a lost session.
-func writeHandoff(b *strings.Builder, sessionID string, missed []store.Message, budget int) {
+func (a *Agent) writeHandoff(b *strings.Builder, sessionID string, missed []store.Message, budget int) {
 	if len(missed) == 0 {
 		return
 	}
@@ -171,6 +187,9 @@ func writeHandoff(b *strings.Builder, sessionID string, missed []store.Message, 
 			who += ", interrupted"
 		}
 		line := fmt.Sprintf("[%d] %s:\n%s\n", m.Seq, who, middleOut(m.Text, maxHandoffMessage))
+		if len(m.Files) > 0 {
+			line += "with files:\n" + a.list(sessionID, m.Files)
+		}
 		size := utf8.RuneCountInString(line)
 		if size > budget && len(lines) > 0 {
 			break

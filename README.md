@@ -118,6 +118,7 @@ amai-agent backup create --with-credentials -o agent.age
 | `memory/` | 长期记忆，Markdown，可以直接编辑 | 是 |
 | `skills/` | 技能，`<名称>/SKILL.md` | 是 |
 | `workspace/` | 没有指定目录时的工作目录 | 是 |
+| `files/` | 你在对话里发送的文件和图片，随会话删除 | 是 |
 | `state/agent.db` | 会话、消息、定时任务 | 是 |
 | `credentials/` | API 令牌、Amai 令牌、Claude 令牌、MCP 服务的密钥 | 只有 Claude 令牌，且只在加密备份里 |
 | `backends/` | ACPX 与执行层的本机状态，可丢弃；`codex/auth.json` 是 Codex 的登录 | 只有 Codex 的登录，且只在加密备份里 |
