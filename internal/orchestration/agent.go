@@ -24,11 +24,12 @@ import (
 var ErrBusy = errors.New("this session is busy with another turn")
 
 type Agent struct {
-	Home   home.Home
-	Config home.Config
-	Store  *store.Store
-	Memory *memory.Memory
-	Layer  execution.Layer
+	Home    home.Home
+	Config  home.Config
+	Machine string // how people call this computer
+	Store   *store.Store
+	Memory  *memory.Memory
+	Layer   execution.Layer
 
 	grants grants
 }

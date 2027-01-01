@@ -7,30 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
-	"runtime"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"amai-agent/internal/interaction/server"
 )
-
-// machineName is what people call this computer.
-func machineName() string {
-	if runtime.GOOS == "darwin" {
-		if out, err := exec.Command("/usr/sbin/scutil", "--get", "ComputerName").Output(); err == nil && len(out) > 1 {
-			return strings.TrimSpace(string(out))
-		}
-	}
-	name, err := os.Hostname()
-	if err != nil {
-		return "this machine"
-	}
-	return name
-}
 
 // showCode shows the code of a client that wants to be paired in a dialog of
 // macOS, for the background service. `clients pair` shows it in a terminal.

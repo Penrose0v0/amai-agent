@@ -35,12 +35,19 @@ const preambleText = `
 Your long-term memory is kept by Amai Agent and shared by every backend this conversation may run on. Use the amai-agent MCP tools: memory_search to look something up, memory_write to keep a durable fact, preference, decision or lesson, memory_update and memory_delete to correct it. Entries that share words with a message are added to it automatically; an entry in other words or another language is not. So before you say that you do not know something about the user, their projects, or what was decided earlier, use memory_search; if that finds nothing, try once or twice more with synonyms or in another language the user writes in. Do not write memory files of your own. Do not store secrets, guesses, or details that only matter to the current task.
 `
 
+// machineText takes the name of this computer. The user often is at another one
+// and talks about what is there.
+const machineText = `
+# Where you run
+You run on the computer named %q. Your own tools, such as the shell and the file tools, reach only this computer. The user may be at another one: when "What the user is looking at" names a different device, the projects, files and apps they talk about are most likely on that device and not here.
+`
+
 const amaiText = `
 # Personal memory
 Amai keeps what the user personally did, saw and said on their devices: activity, projects, people, preferences, plans. It is available through the amai MCP tools when it is online. Look there on your own, without being told to and without asking first, whenever an answer depends on the user or on something they came across before, also if they only hint at it ("the paper from yesterday"). What you need may be in either memory: if one has nothing, try the other. Do not copy it into your long-term memory. If the tools are missing or fail, carry on without them.
 
 # The user's devices
-The user may let you use their own devices through Amai: see what is on screen now, open things, run commands, click and type. It is allowed if the amai tools include list_devices. These devices are not the machine you run on; for that one, use your own tools. Take a fresh look when an answer depends on what is on a device now, and act there only as far as the user's request needs it. Amai asks the user to approve some actions, which can take a while; if one is refused or nobody answers, say so instead of trying another way.
+The user may let you use their own devices through Amai: see what is on screen now, open things, run commands, click and type. It is allowed if the amai tools include list_devices. When what you need is on another device, go there with these tools from the start, and do not search this computer for it. They already reach the device over the user's own network: if the user says to connect to it, to go in remotely or to use Tailscale, this is the way. Do not use SSH or look for a login unless the user asks for SSH by name. If the tools are missing or the device is offline, say so and stop there. The computer you run on may be among the devices; on that one, use your own tools. Take a fresh look when an answer depends on what is on a device now, and act there only as far as the user's request needs it. Amai asks the user to approve some actions, which can take a while; if one is refused or nobody answers, say so instead of trying another way.
 `
 
 // message decides what to send for a prompt. A slash command only works as the
@@ -73,6 +80,7 @@ func (a *Agent) compose(ctx context.Context, s store.Session, workspace, scope s
 	if fresh {
 		injected[preambleKey] = "1"
 		b.WriteString(preambleText)
+		fmt.Fprintf(&b, machineText, a.Machine)
 		if a.Config.Amai.Enabled {
 			b.WriteString(amaiText)
 		}

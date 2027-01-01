@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
+	"runtime"
+	"strings"
 
 	"amai-agent/internal/app/home"
 	"amai-agent/internal/execution"
@@ -69,7 +72,21 @@ func Open(version, dir string) (*App, error) {
 	serve := append([]string{self, "--home", h.Root}, ToolsCommand...)
 	layer := &acpx.Layer{Home: h, Config: cfg, Self: self, Servers: func(s execution.Session) []mcp.Server { return mcp.Servers(cfg, serve, s) }}
 	return &App{version: version, Backends: layer,
-		Agent: &orchestration.Agent{Home: h, Config: cfg, Store: st, Memory: mem, Layer: layer}}, nil
+		Agent: &orchestration.Agent{Home: h, Config: cfg, Machine: machineName(), Store: st, Memory: mem, Layer: layer}}, nil
+}
+
+// machineName is what people call this computer. Amai uses the same name for it.
+func machineName() string {
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/sbin/scutil", "--get", "ComputerName").Output(); err == nil && len(out) > 1 {
+			return strings.TrimSpace(string(out))
+		}
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		return "this machine"
+	}
+	return name
 }
 
 func (a *App) Close() {

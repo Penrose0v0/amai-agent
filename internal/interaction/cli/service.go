@@ -113,7 +113,7 @@ func (a *app) serve(ctx context.Context, listen string) error {
 	defer cancel(nil)
 	var wg sync.WaitGroup
 	if local != nil || remote != nil {
-		srv := &server.Server{Agent: a.Agent, Backends: a.Backends, Version: a.version, Machine: machineName()}
+		srv := &server.Server{Agent: a.Agent, Backends: a.Backends, Version: a.version, Machine: a.Machine}
 		if s, err := newLaunchAgent(a.Home); err == nil && os.Getenv("XPC_SERVICE_NAME") == s.label {
 			srv.ShowCode = showCode
 		}

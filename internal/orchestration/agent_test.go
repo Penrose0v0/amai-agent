@@ -286,6 +286,26 @@ func TestHandoffStaysWithinBudgetAndCannotEscapeItsTag(t *testing.T) {
 	}
 }
 
+func TestTheBackendIsToldWhichComputerItIsOn(t *testing.T) {
+	a, f, s := setup(t)
+	a.Machine = "Anna’s “Mac”"
+	turn(t, a, s, "hello")
+	if !strings.Contains(f.last(), `You run on the computer named "Anna’s “Mac”".`) || strings.Contains(f.last(), "list_devices") {
+		t.Fatalf("without Amai:\n%s", f.last())
+	}
+	turn(t, a, s, "and now?")
+	if f.last() != "and now?" {
+		t.Fatalf("told again:\n%s", f.last())
+	}
+	// A conversation that goes on elsewhere must not believe it is still here.
+	a.Machine, a.Config.Amai.Enabled = "Other Mac", true
+	s, _ = a.SwitchBackend(t.Context(), s, "b", "")
+	turn(t, a, s, "go on")
+	if !strings.Contains(f.last(), `named "Other Mac"`) || !strings.Contains(f.last(), "list_devices") {
+		t.Fatalf("on another computer:\n%s", f.last())
+	}
+}
+
 func TestWhatTheUserIsLookingAtGoesWithOnePromptOnly(t *testing.T) {
 	a, f, s := setup(t)
 	shot := []execution.Image{{MIME: "image/jpeg", Data: []byte("x")}}
