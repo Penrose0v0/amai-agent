@@ -298,6 +298,54 @@ func TestServe(t *testing.T) {
 	s.stop()
 }
 
+func (s *service) warm(format string, args ...any) string {
+	s.t.Helper()
+	var out struct{ ID string }
+	if code := s.call("POST", "/v1/warm", fmt.Sprintf(format, args...), &out); code != http.StatusAccepted {
+		s.t.Fatalf("warm: %d", code)
+	}
+	return out.ID
+}
+
+// A client has the backend started before the user has written anything.
+func TestWarm(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	s := m.serve("--listen", "127.0.0.1:0")
+	defer s.stop()
+	c := s.stream()
+	native := func() int {
+		files, err := filepath.Glob(filepath.Join(m.mock, "one", "*.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(files)
+	}
+	ask := func(id, prompt, want string) {
+		t.Helper()
+		c.say(`{"session":%q,"prompt":%q}`, id, prompt)
+		if _, seen := c.untilIn(id, "done"); seen != fmt.Sprintf("started:%s text:%s done:%[2]s", prompt, want) {
+			t.Errorf("%s: %s", prompt, seen)
+		}
+	}
+	id := s.warm(`{"workspace":%q}`, m.ws)
+	eventually(t, 10*time.Second, func() bool { return native() == 1 })
+	ask(id, "SEEN warm up", "no") // it was not for the agent
+	ask(s.warm(`{"session":%q}`, id), "SEEN SEEN warm up", "yes")
+	if n := native(); n != 1 {
+		t.Errorf("%d sessions of the backend for one conversation", n)
+	}
+	// Asked at once, and only after the backend has given up waiting.
+	ask(s.warm(`{"workspace":%q}`, m.ws), "hi", "echo: hi")
+	id = s.warm(`{"workspace":%q}`, m.ws)
+	time.Sleep(4 * time.Second)
+	ask(id, "hi", "echo: hi")
+	// Who answers can still change, as the process is running.
+	id = s.warm(`{"workspace":%q}`, m.ws)
+	s.call("PATCH", "/v1/sessions/"+id, `{"model":"large","permissions":"approve-all"}`, nil)
+	ask(id, "MODEL", "model large")
+}
+
 // A client on another device pairs with a code, works over TLS, changes the
 // settings and is locked out again.
 func TestRemoteClient(t *testing.T) {

@@ -98,6 +98,10 @@ type Layer interface {
 	// it returns ErrContextLost without letting the turn run against an empty
 	// context.
 	Prompt(ctx context.Context, s Session, t Turn) (Result, error)
+	// Warm starts the backend and has it open the session, so that the next
+	// prompt does not wait for that. It asks no model. resume is as in Turn. A
+	// backend that is not prompted exits by itself after a while.
+	Warm(ctx context.Context, s Session, resume string) error
 	// Exec runs one prompt in a throwaway session with no tools approved, on a
 	// small model unless the session names one.
 	Exec(ctx context.Context, s Session, text string) (Result, error)

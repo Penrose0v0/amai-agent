@@ -279,6 +279,8 @@ func TestRelay(t *testing.T) {
 	const unseen = `{"jsonrpc":"2.0","id":7,"result":{"stopReason":"cancelled"}}`
 	io.WriteString(w.asACPX, prompt("dead")+"\n") // its sender died while it was on its way
 	w.expect(w.toACPX, unseen)
+	io.WriteString(w.asACPX, `{"id":9,"method":"session/prompt","params":{"sessionId":"S","prompt":[{"type":"text","text":"warm up","_meta":{"amai-agent/warm":true}}]}}`+"\n")
+	w.expect(w.toACPX, `{"jsonrpc":"2.0","id":9,"result":{"stopReason":"end_turn"}}`)                              // and the agent hears nothing
 	exec := `{"id":8,"method":"session/prompt","params":{"sessionId":"S","prompt":[{"type":"text","text":"hi"}]}}` // asks nobody
 	go io.WriteString(w.asACPX, exec+"\n")
 	w.expect(w.toAgent, exec)

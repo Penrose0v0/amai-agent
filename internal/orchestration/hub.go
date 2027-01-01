@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -196,6 +197,21 @@ func (h *Hub) Start(in Request) (*Running, error) {
 		close(r.Done)
 	})
 	return r, nil
+}
+
+// Warm gets the backend of a session ready and returns without waiting for it.
+// If that fails, so will the next turn, and it says why.
+func (h *Hub) Warm(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	h.wg.Go(func() {
+		if err := h.agent.Warm(h.ctx, session); err != nil && h.ctx.Err() == nil {
+			slog.Warn("the backend was not warmed up", "session", session, "error", err)
+		}
+	})
 }
 
 // Cancel ends the turn that runs in a session, if there is one.
