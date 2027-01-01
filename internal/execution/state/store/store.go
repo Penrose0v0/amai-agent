@@ -90,6 +90,8 @@ CREATE UNIQUE INDEX job_runs_active ON job_runs(job_id) WHERE status = 'running'
 var migrations = []string{
 	schema,
 	"ALTER TABLE messages ADD COLUMN sources TEXT NOT NULL DEFAULT ''", // JSON
+	`ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT ''; -- JSON
+	ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT '';`,
 }
 
 type Store struct{ db *sql.DB }

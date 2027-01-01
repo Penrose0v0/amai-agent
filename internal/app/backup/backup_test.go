@@ -38,6 +38,7 @@ func source(t *testing.T) (home.Home, *store.Store, string) {
 		"memory/global/a.md":  "a fact",
 		"skills/x/run.sh":     "#!/bin/sh",
 		"workspace/notes.txt": "notes",
+		"files/s/f/photo.png": "a picture",
 		"credentials/token":   "SECRET",
 		"backends/acpx/x":     "SECRET",
 		"cache/x":             "junk",

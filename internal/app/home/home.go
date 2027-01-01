@@ -53,6 +53,9 @@ func (h Home) StateDB() string    { return filepath.Join(h.Root, "state", "agent
 func (h Home) Workspace() string  { return filepath.Join(h.Root, "workspace") }
 func (h Home) SkillsDir() string  { return filepath.Join(h.Root, "skills") }
 
+// FilesDir holds what the user sent along in a session: <file id>/<name>.
+func (h Home) FilesDir(session string) string { return filepath.Join(h.Root, "files", session) }
+
 // Secret state: never copied by backups.
 func (h Home) CredentialsDir() string { return filepath.Join(h.Root, "credentials") }
 
@@ -65,7 +68,7 @@ func (h Home) RunDir() string      { return filepath.Join(h.Root, "run") }
 // Init creates the directory skeleton with private permissions.
 func (h Home) Init() error {
 	for _, dir := range []string{
-		h.Root, h.MemoryDir(), filepath.Dir(h.StateDB()), h.Workspace(), h.SkillsDir(),
+		h.Root, h.MemoryDir(), filepath.Dir(h.StateDB()), h.Workspace(), h.SkillsDir(), h.FilesDir(""),
 		h.CredentialsDir(), h.BackendsDir(), h.RuntimeDir(), h.CacheDir(), h.RunDir(),
 	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

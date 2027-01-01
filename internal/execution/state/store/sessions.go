@@ -16,6 +16,7 @@ type Session struct {
 	Workspace    string    `json:"workspace"`
 	Backend      string    `json:"backend"`
 	Model        string    `json:"model,omitempty"`
+	Effort       string    `json:"effort,omitempty"`
 	Permissions  string    `json:"permissions"`
 	Origin       string    `json:"origin"`
 	ExtractedSeq int       `json:"-"`
@@ -38,7 +39,16 @@ type Message struct {
 	Text      string    `json:"text"`
 	Status    string    `json:"status"`
 	Sources   []Source  `json:"sources,omitempty"` // of an answer
+	Files     []File    `json:"files,omitempty"`   // that the user sent along
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// File is something the user sent along. What is in it is in home.FilesDir.
+type File struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"` // MIME
+	Size int64  `json:"size"`
 }
 
 // Source is a place in the user's personal memory that was read for an answer.
@@ -56,12 +66,12 @@ type Native struct {
 	Injected   map[string]string // what the backend was given: key -> content hash
 }
 
-const sessionCols = "id,title,workspace,backend,model,permissions,origin,extracted_seq,created_at,updated_at"
+const sessionCols = "id,title,workspace,backend,model,effort,permissions,origin,extracted_seq,created_at,updated_at"
 
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var s Session
 	var created, updated int64
-	err := row.Scan(&s.ID, &s.Title, &s.Workspace, &s.Backend, &s.Model, &s.Permissions, &s.Origin, &s.ExtractedSeq, &created, &updated)
+	err := row.Scan(&s.ID, &s.Title, &s.Workspace, &s.Backend, &s.Model, &s.Effort, &s.Permissions, &s.Origin, &s.ExtractedSeq, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -71,8 +81,8 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 
 func (s *Store) CreateSession(ctx context.Context, v Session) error {
 	now := time.Now().Unix()
-	_, err := s.db.ExecContext(ctx, "INSERT INTO sessions("+sessionCols+") VALUES(?,?,?,?,?,?,?,0,?,?)",
-		v.ID, v.Title, v.Workspace, v.Backend, v.Model, v.Permissions, v.Origin, now, now)
+	_, err := s.db.ExecContext(ctx, "INSERT INTO sessions("+sessionCols+") VALUES(?,?,?,?,?,?,?,?,0,?,?)",
+		v.ID, v.Title, v.Workspace, v.Backend, v.Model, v.Effort, v.Permissions, v.Origin, now, now)
 	return err
 }
 
@@ -122,8 +132,8 @@ func (s *Store) sessions(ctx context.Context, tail string, args ...any) ([]Sessi
 // UpdateSession saves the user-adjustable settings of a session.
 func (s *Store) UpdateSession(ctx context.Context, v Session) error {
 	return changed(s.db.ExecContext(ctx,
-		"UPDATE sessions SET title=?,workspace=?,backend=?,model=?,permissions=? WHERE id=?",
-		v.Title, v.Workspace, v.Backend, v.Model, v.Permissions, v.ID))
+		"UPDATE sessions SET title=?,workspace=?,backend=?,model=?,effort=?,permissions=? WHERE id=?",
+		v.Title, v.Workspace, v.Backend, v.Model, v.Effort, v.Permissions, v.ID))
 }
 
 // Rewind removes the last message of the user and everything after it. The
@@ -163,21 +173,26 @@ func (s *Store) SetExtracted(ctx context.Context, id string, seq int) error {
 // Append adds a message and returns its sequence number.
 func (s *Store) Append(ctx context.Context, session string, m Message) (int, error) {
 	var seq int
-	var sources []byte
+	var sources, files []byte
+	var err error
 	if len(m.Sources) > 0 {
-		var err error
 		if sources, err = json.Marshal(m.Sources); err != nil {
 			return 0, err
 		}
 	}
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	if len(m.Files) > 0 {
+		if files, err = json.Marshal(m.Files); err != nil {
+			return 0, err
+		}
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := time.Now().Unix()
 		if err := changed(tx.ExecContext(ctx, "UPDATE sessions SET updated_at=? WHERE id=?", now, session)); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `INSERT INTO messages(session_id,seq,role,backend,text,status,sources,created_at)
-			VALUES(?1,(SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE session_id=?1),?2,?3,?4,?5,?6,?7) RETURNING seq`,
-			session, m.Role, m.Backend, m.Text, m.Status, string(sources), now).Scan(&seq)
+		return tx.QueryRowContext(ctx, `INSERT INTO messages(session_id,seq,role,backend,text,status,sources,files,created_at)
+			VALUES(?1,(SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE session_id=?1),?2,?3,?4,?5,?6,?7,?8) RETURNING seq`,
+			session, m.Role, m.Backend, m.Text, m.Status, string(sources), string(files), now).Scan(&seq)
 	})
 	return seq, err
 }
@@ -189,7 +204,7 @@ func (s *Store) SetStatus(ctx context.Context, session string, seq int, status s
 // Messages returns messages with seq > after, oldest first.
 func (s *Store) Messages(ctx context.Context, session string, after int) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT seq,role,backend,text,status,sources,created_at FROM messages WHERE session_id=? AND seq>? ORDER BY seq", session, after)
+		"SELECT seq,role,backend,text,status,sources,files,created_at FROM messages WHERE session_id=? AND seq>? ORDER BY seq", session, after)
 	if err != nil {
 		return nil, err
 	}
@@ -197,13 +212,18 @@ func (s *Store) Messages(ctx context.Context, session string, after int) ([]Mess
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		var sources string
+		var sources, files string
 		var at int64
-		if err := rows.Scan(&m.Seq, &m.Role, &m.Backend, &m.Text, &m.Status, &sources, &at); err != nil {
+		if err := rows.Scan(&m.Seq, &m.Role, &m.Backend, &m.Text, &m.Status, &sources, &files, &at); err != nil {
 			return nil, err
 		}
 		if sources != "" {
 			if err := json.Unmarshal([]byte(sources), &m.Sources); err != nil {
+				return nil, err
+			}
+		}
+		if files != "" {
+			if err := json.Unmarshal([]byte(files), &m.Files); err != nil {
 				return nil, err
 			}
 		}

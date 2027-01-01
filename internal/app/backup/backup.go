@@ -39,7 +39,7 @@ const (
 )
 
 // roots are the archived parts of the data root besides the database.
-var roots = []string{"config.toml", "memory", "skills", "workspace"}
+var roots = []string{"config.toml", "memory", "skills", "workspace", "files"}
 
 // Manifest is the first file of an archive.
 type Manifest struct {
