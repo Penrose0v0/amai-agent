@@ -42,6 +42,8 @@ func (codex) program(l *Layer) []string {
 // has no network, and a reviewer decides about what needs more than that.
 func (codex) modes() (asks, auto string) { return "read-only", "agent" }
 
+func (codex) effort() string { return "reasoning_effort" }
+
 func (codex) login() login {
 	return login{known: true, args: []string{"login"}, device: "--device-auth", logout: []string{"logout"}, file: CodexLogin,
 		env: func(l *Layer) ([]string, error) {

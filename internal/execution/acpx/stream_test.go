@@ -80,6 +80,50 @@ func TestToolCalls(t *testing.T) {
 	}
 }
 
+func TestWhatToolsDidCanBeReadInFull(t *testing.T) {
+	long := strings.Repeat("x", 5000) + strings.Repeat("\\ny", 3000)
+	_, events, err := play(t, "", `
+{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"claude","name":"Bash","title":"Terminal","rawInput":{}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"claude","title":"make","rawInput":{"command":"make","description":"Builds it"}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"claude","status":"failed","rawOutput":"Exit code 1\n\u001b[31mred\u001b[0m 10%\r20%\r\n"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"codex","name":"exec_command","title":"ls","rawInput":{"command":"/bin/zsh -lc ls","cwd":"/w"}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"codex","_meta":{"terminal_output_delta":{"data":"one\n"}}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"codex","status":"completed","rawOutput":{"exit_code":0},"_meta":{"terminal_output_delta":{"data":"two\n"}}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"mcp","name":"mcp__amai__get_memory","title":"get","rawInput":{"category":"people"}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"mcp","status":"completed","rawOutput":"private"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"long","status":"completed","rawOutput":"`+long+`"}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range events[:len(events)-1] {
+		got = append(got, fmt.Sprintf("%s|%s|%s", e.Tool.ID, e.Tool.Detail, e.Tool.Result))
+	}
+	want := []string{"claude||", "claude|description: Builds it|", "claude||Exit code 1\n20%",
+		"codex|command: /bin/zsh -lc ls\ncwd: /w|", "codex||one\ntwo", "mcp|category: people|", "mcp||"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+	if got := events[len(events)-1].Tool.Result; len(got) > maxToolText+200 || !strings.HasPrefix(got, "xxx") || !strings.HasSuffix(got, "\ny") || !strings.Contains(got, "left out") {
+		t.Errorf("%d bytes: %.50s", len(got), got)
+	}
+}
+
+func TestWhereAMessageWasAdded(t *testing.T) {
+	said := func(text string) string {
+		return `{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + text + `"}}}}` + "\n"
+	}
+	_, events, err := play(t, "", `{"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
+{"id":2,"method":"_session/steering","params":{"sessionId":"S"}}
+`+said("before")+`{"id":2,"result":{"outcome":"injected"}}
+`+said("after")+`{"id":3,"method":"_session/steering","params":{"sessionId":"S"}}
+{"id":3,"result":{"outcome":"promptRequired"}}`)
+	if err != nil || len(events) != 3 || events[1].Type != execution.EventAdded || events[2].Text != "after" {
+		t.Errorf("%+v %v", events, err)
+	}
+}
+
 func TestLoadingToolsIsNotShown(t *testing.T) {
 	_, events, err := play(t, "", `
 {"id":1,"method":"session/prompt","params":{"sessionId":"S"}}
@@ -117,8 +161,8 @@ func TestResultsOfMCPTools(t *testing.T) {
 	}
 }
 
-func TestPromptInput(t *testing.T) {
-	got := promptInput(execution.Turn{Text: "look", Images: []execution.Image{{MIME: "image/png", Data: []byte("abc")}}}, "T")
+func TestBlocks(t *testing.T) {
+	got := blocks("look", []execution.Image{{MIME: "image/png", Data: []byte("abc")}}, map[string]string{turnKey: "T"})
 	if want := `[{"_meta":{"amai-agent/turn":"T"},"text":"look","type":"text"},{"_meta":{"ai.openclaw/optional":true},"data":"YWJj","mimeType":"image/png","type":"image"}]`; got != want {
 		t.Errorf("got %s", got)
 	}

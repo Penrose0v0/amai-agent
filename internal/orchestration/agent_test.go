@@ -40,6 +40,10 @@ func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.T
 	return execution.Result{Text: "ok", StopReason: "end_turn", SessionID: "native-" + s.Backend}, nil
 }
 
+func (f *fakeLayer) Steer(context.Context, execution.Session, string, []execution.Image) error {
+	return execution.ErrNoTurn
+}
+
 func (f *fakeLayer) Exec(_ context.Context, _ execution.Session, text string) (execution.Result, error) {
 	f.execIn = text
 	return execution.Result{Text: f.exec, StopReason: "end_turn"}, nil

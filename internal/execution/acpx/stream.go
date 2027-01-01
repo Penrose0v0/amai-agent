@@ -1,9 +1,11 @@
 package acpx
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"amai-agent/internal/execution"
@@ -80,10 +82,13 @@ type message struct {
 			Title      string          `json:"title"`
 			RawInput   json.RawMessage `json:"rawInput"`
 			RawOutput  json.RawMessage `json:"rawOutput"`
+			Locations  []location      `json:"locations"`
+			Meta       json.RawMessage `json:"_meta"`
 		} `json:"update"`
 	} `json:"params"`
 	Result struct {
 		StopReason string `json:"stopReason"`
+		Outcome    string `json:"outcome"` // of steering
 	} `json:"result"`
 	Error *rpcError `json:"error"`
 }
@@ -91,14 +96,20 @@ type message struct {
 // maxToolInput bounds the input of a tool call that is passed on for display.
 const maxToolInput = 4 << 10
 
+// maxToolText bounds its detail and its result. Whoever joins a turn late is
+// sent those of all its calls at once.
+const maxToolText = 6 << 10
+
 // stream turns ACP messages into events and a result.
 type stream struct {
 	resume string
 	emit   func(execution.Event)
 	tools  map[string]string // names of the tool calls so far, by id
+	output map[string]string // of commands that are running, by id
 
 	prompting bool   // the prompt has been sent; earlier updates are replayed history
 	promptID  string // JSON-RPC id of the prompt
+	steerID   string // and of what was added to it last
 	session   string
 	text      strings.Builder
 	lastID    string
@@ -128,6 +139,12 @@ func (s *stream) handle(line []byte) error {
 			return execution.ErrContextLost
 		}
 		s.prompting, s.promptID, s.session = true, id, m.Params.SessionID
+	case m.Method == "_session/steering":
+		s.steerID = id
+	case m.Method == "" && id == s.steerID && id != "":
+		if s.steerID = ""; m.Result.Outcome == "injected" {
+			s.emit(execution.Event{Type: execution.EventAdded})
+		}
 	case m.Method == "session/update" && s.prompting:
 		s.update(m)
 	case m.Method == "" && m.Error != nil:
@@ -156,16 +173,27 @@ func (s *stream) update(m message) {
 		s.emit(execution.Event{Type: execution.EventText, Text: c.Text})
 	case "tool_call", "tool_call_update":
 		tool := execution.Tool{ID: u.ToolCallID, Name: u.ToolName, Title: u.Title, Kind: u.ToolKind, Status: u.Status}
-		s.describeMCP(&tool, u.RawInput)
+		input := s.describeMCP(&tool, u.RawInput)
+		if len(input) > 0 {
+			var given map[string]any
+			_ = json.Unmarshal(input, &given)
+			tool.Detail = forPeople(details(tool.Title, u.Locations, given))
+		}
 		if s.tools[tool.ID] == "ToolSearch" {
 			return // Claude Code loading the definitions of its own tools, not a step of the work
 		}
 		if name := s.tools[tool.ID]; tool.Status == "completed" && strings.HasPrefix(name, "mcp__") {
 			tool.Name, tool.Output = name, resultText(u.RawOutput)
+		} else if !strings.HasPrefix(name, "mcp__") {
+			s.listen(u.ToolCallID, u.Meta)
+			if tool.Status == "completed" || tool.Status == "failed" {
+				tool.Result = forPeople(cmp.Or(resultText(u.RawOutput), s.output[tool.ID]))
+				delete(s.output, tool.ID)
+			}
 		}
 		if u.Kind == "tool_call" {
 			s.emit(execution.Event{Type: execution.EventTool, Text: tool.Title, Tool: &tool})
-		} else if tool.Title != "" || tool.Status != "" || tool.Input != nil { // and not only its output
+		} else if tool.Title != "" || tool.Status != "" || tool.Input != nil || tool.Detail != "" { // and not only its output
 			s.emit(execution.Event{Type: execution.EventToolUpdate, Text: tool.Title, Tool: &tool})
 		}
 	case "compaction_update":
@@ -176,9 +204,47 @@ func (s *stream) update(m message) {
 	}
 }
 
-// describeMCP makes calls of MCP tools look alike. Claude Code names them
-// mcp__server__tool, and Codex has the parts of the name in the input.
-func (s *stream) describeMCP(tool *execution.Tool, input json.RawMessage) {
+// listen collects what a command prints. Claude Code has all of it in the
+// result, but Codex sends it piece by piece and only then.
+func (s *stream) listen(id string, meta json.RawMessage) {
+	var in struct {
+		Delta struct{ Data string } `json:"terminal_output_delta"`
+	}
+	if json.Unmarshal(meta, &in) != nil || in.Delta.Data == "" {
+		return
+	}
+	if s.output == nil {
+		s.output = map[string]string{}
+	}
+	s.output[id] = middleOut(s.output[id]+in.Delta.Data, 4*maxToolText)
+}
+
+// escapes are the colours and the like that programs print for terminals.
+var escapes = regexp.MustCompile("\x1b(\\[[0-9;?]*[ -/]*[@-~]|\\][^\x07\x1b]*(\x07|\x1b\\\\)?|[@-Z^_])")
+
+// forPeople makes what went into a tool or came out of it fit to be shown.
+func forPeople(text string) string {
+	lines := strings.Split(escapes.ReplaceAllString(text, ""), "\n")
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		lines[i] = line[strings.LastIndex(line, "\r")+1:] // what a progress bar showed in the end
+	}
+	return execution.VisibleLines(middleOut(strings.Trim(strings.Join(lines, "\n"), "\n"), maxToolText))
+}
+
+// middleOut shortens text to about n bytes and keeps its beginning and its end.
+func middleOut(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	head, end := strings.ToValidUTF8(text[:n/2], ""), strings.ToValidUTF8(text[len(text)-n/2:], "")
+	return fmt.Sprintf("%s\n[… %d bytes left out …]\n%s", head, len(text)-len(head)-len(end), end)
+}
+
+// describeMCP makes calls of MCP tools look alike, and returns what the tool is
+// given. Claude Code names them mcp__server__tool, and Codex has the parts of the
+// name in the input.
+func (s *stream) describeMCP(tool *execution.Tool, input json.RawMessage) json.RawMessage {
 	var codex struct {
 		Server, Tool string
 		Arguments    json.RawMessage
@@ -189,12 +255,10 @@ func (s *stream) describeMCP(tool *execution.Tool, input json.RawMessage) {
 	if tool.Name != "" {
 		s.tools[tool.ID] = tool.Name
 	}
-	if !strings.HasPrefix(s.tools[tool.ID], "mcp__") {
-		return
-	}
-	if len(input) > len("{}") && len(input) <= maxToolInput {
+	if strings.HasPrefix(s.tools[tool.ID], "mcp__") && len(input) > len("{}") && len(input) <= maxToolInput {
 		tool.Input = input
 	}
+	return input
 }
 
 // resultText is the text of an MCP tool's result. Claude Code reports the

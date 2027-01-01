@@ -31,6 +31,7 @@ import (
 type gate struct {
 	turn      string // marks this turn's prompt, see turnKey
 	mode      string
+	effort    string
 	kinds     []string // actions allowed on top of the mode
 	servers   []string // name prefixes of the tools that ask by themselves, see AskTool
 	tools     []string // full names of those that need no approval
@@ -44,7 +45,7 @@ type gate struct {
 
 // permissionRequest is the part of ACP's session/request_permission we use.
 type permissionRequest struct {
-	Turn     string    `json:"turn"` // not a request: the relay asks if this turn runs here and in auto mode, and wants to notice its end
+	Turn     string    `json:"turn"` // not a request: the relay asks if this turn runs here, in auto mode and with what effort, and wants to notice its end
 	Tool     *toolCall `json:"tool"` // from one of our tool servers and not from an agent
 	ToolCall struct {
 		Name      string         `json:"name"`
@@ -74,7 +75,7 @@ func (l *Layer) newGate(s execution.Session, approve func(context.Context, execu
 	if err != nil {
 		return nil, err
 	}
-	g := &gate{turn: rand.Text(), mode: mode, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir()},
+	g := &gate{turn: rand.Text(), mode: mode, effort: s.Effort, kinds: kinds, workspace: s.Workspace, readable: []string{s.Workspace, l.Home.SkillsDir(), l.Home.FilesDir(s.Tag)},
 		mu: mu, approve: approve, emit: emit}
 	for _, v := range skill.Find(l.Home, l.Config, s.Workspace).Skills {
 		g.readable = append(g.readable, v.Dir())
@@ -155,7 +156,7 @@ func (g *gate) serve(ctx context.Context, conn net.Conn) {
 	if req.Turn != "" {
 		mine := req.Turn == g.turn
 		enc := json.NewEncoder(conn)
-		if enc.Encode(mine) == nil && mine && enc.Encode(g.mode == home.Auto) == nil {
+		if enc.Encode(mine) == nil && mine && enc.Encode(g.mode == home.Auto) == nil && enc.Encode(g.effort) == nil {
 			<-ctx.Done()
 		}
 		return
@@ -268,25 +269,7 @@ func (g *gate) describe(req permissionRequest) execution.Permission {
 		p.Title = "a tool of an MCP server that is not from here"
 	}
 	text := func(key string) string { v, _ := call.RawInput[key].(string); return v }
-
-	var detail strings.Builder
-	for _, loc := range call.Locations {
-		fmt.Fprintf(&detail, "path: %s\n", loc.Path)
-	}
-	for _, key := range slices.Sorted(maps.Keys(call.RawInput)) {
-		v, ok := call.RawInput[key].(string)
-		if !ok {
-			data, err := json.Marshal(call.RawInput[key])
-			if err != nil {
-				continue
-			}
-			v = string(data)
-		}
-		if v != p.Title && !slices.ContainsFunc(call.Locations, func(l location) bool { return l.Path == v }) {
-			fmt.Fprintf(&detail, "%s: %s\n", key, v)
-		}
-	}
-	p.Detail = strings.TrimSpace(detail.String())
+	p.Detail = details(p.Title, call.Locations, call.RawInput)
 
 	switch {
 	case call.Kind == "edit" && g.inside(req, g.workspace) && !hidden(req, g.workspace):
@@ -301,6 +284,28 @@ func (g *gate) describe(req permissionRequest) execution.Permission {
 		p.Grant = "using " + call.Name
 	}
 	return p
+}
+
+// details is everything that an action was given and its title does not say.
+func details(title string, locations []location, input map[string]any) string {
+	var b strings.Builder
+	for _, loc := range locations {
+		fmt.Fprintf(&b, "path: %s\n", loc.Path)
+	}
+	for _, key := range slices.Sorted(maps.Keys(input)) {
+		v, ok := input[key].(string)
+		if !ok {
+			data, err := json.Marshal(input[key])
+			if err != nil {
+				continue
+			}
+			v = string(data)
+		}
+		if v != title && !slices.ContainsFunc(locations, func(l location) bool { return l.Path == v }) {
+			fmt.Fprintf(&b, "%s: %s\n", key, v)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // hidden reports whether an action touches a file such as .git/hooks/pre-commit

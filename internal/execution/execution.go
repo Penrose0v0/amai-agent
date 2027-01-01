@@ -13,6 +13,7 @@ import (
 type Session struct {
 	Backend     string
 	Model       string // empty: the backend's default
+	Effort      string // how much the model thinks, see Model; empty: as it likes
 	Workspace   string // absolute directory
 	Permissions string // see home.SplitPermissions
 	Name        string // unique per conversation and generation
@@ -68,8 +69,13 @@ type Tool struct {
 	Status string `json:"status,omitempty"` // pending, in_progress, completed or failed
 	// Input is what an MCP tool was called with, whose title does not say it.
 	Input json.RawMessage `json:"input,omitempty"`
-	// Output is what an MCP tool answered. It is not for display: it can be
-	// long, and the answer says what matters.
+	// Detail is what the call was given beyond its title, and Result what came of
+	// it, for a person to read who wants to know more. Both may be shortened. An
+	// MCP tool has no Result: that can be from the user's personal memory, and the
+	// answer says what matters.
+	Detail string `json:"detail,omitempty"`
+	Result string `json:"result,omitempty"`
+	// Output is what an MCP tool answered. It is not for display.
 	Output string `json:"-"`
 }
 
@@ -82,6 +88,7 @@ const (
 	EventDenied     EventType = "denied"      // a tool call was refused
 	EventCompaction EventType = "compaction"  // the backend compacted its context
 	EventNotice     EventType = "notice"      // something the user should know
+	EventAdded      EventType = "added"       // the backend took what Steer gave it; what follows is said with it in mind
 )
 
 // Result is the outcome of a completed turn.
@@ -98,6 +105,10 @@ type Layer interface {
 	// it returns ErrContextLost without letting the turn run against an empty
 	// context.
 	Prompt(ctx context.Context, s Session, t Turn) (Result, error)
+	// Steer adds to the prompt that the session is answering. It returns
+	// ErrNoTurn if there is none that takes it, and errors.ErrUnsupported if the
+	// backend cannot do this.
+	Steer(ctx context.Context, s Session, text string, images []Image) error
 	// Exec runs one prompt in a throwaway session with no tools approved, on a
 	// small model unless the session names one.
 	Exec(ctx context.Context, s Session, text string) (Result, error)
@@ -120,6 +131,15 @@ type Models struct {
 
 type Model struct {
 	ID          string `json:"id"` // for Session.Model
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Efforts are the levels at which it can think, for Session.Effort.
+	Efforts       []Effort `json:"efforts,omitempty"`
+	DefaultEffort string   `json:"default_effort,omitempty"`
+}
+
+type Effort struct {
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 }
@@ -150,6 +170,8 @@ type LoginPage struct {
 var (
 	// ErrContextLost means the backend's session is gone.
 	ErrContextLost = errors.New("the backend no longer has this session")
+	// ErrNoTurn means the session is not answering a prompt, or not yet.
+	ErrNoTurn = errors.New("the session is not answering a prompt")
 	// ErrAuth means the backend needs the user to log in.
 	ErrAuth = errors.New("the backend is not logged in")
 	// ErrNotInstalled means the backend's runtime is missing on this machine.

@@ -274,7 +274,7 @@ func TestRelay(t *testing.T) {
 	io.WriteString(w.asAgent, askLine)
 	w.expect(w.toAgent, answer(refused))
 	prompt := func(turn string) string {
-		return `{"id":7,"method":"session/prompt","params":{"sessionId":"S","prompt":` + promptInput(execution.Turn{Text: "hi"}, turn) + `}}`
+		return `{"id":7,"method":"session/prompt","params":{"sessionId":"S","prompt":` + blocks("hi", nil, map[string]string{turnKey: turn}) + `}}`
 	}
 	const unseen = `{"jsonrpc":"2.0","id":7,"result":{"stopReason":"cancelled"}}`
 	io.WriteString(w.asACPX, prompt("dead")+"\n") // its sender died while it was on its way
@@ -340,9 +340,9 @@ func TestRelay(t *testing.T) {
 	w.expect(w.toACPX, unseen)
 	// Every prompt comes with a mode. An agent that does not judge by itself is
 	// prompted anyway, one that does not stop doing so is not.
-	const failed = `{"jsonrpc":"2.0","id":"amai-agent/mode","error":{"code":-32602,"message":"no such mode"}}`
+	const failed = `{"jsonrpc":"2.0","id":"amai-agent/own","error":{"code":-32602,"message":"no such mode"}}`
 	mode := func(id string) string {
-		return `{"id":"amai-agent/mode","jsonrpc":"2.0","method":"session/set_mode","params":{"modeId":"` + id + `","sessionId":"S"}}`
+		return `{"id":"amai-agent/own","jsonrpc":"2.0","method":"session/set_mode","params":{"modeId":"` + id + `","sessionId":"S"}}`
 	}
 	g.mode = home.ApproveReads
 	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
@@ -352,6 +352,16 @@ func TestRelay(t *testing.T) {
 	g.mode = home.Auto
 	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
 	w.expect(w.toAgent, mode("auto"))
+	go io.WriteString(w.asAgent, failed+"\n")
+	w.expect(w.toAgent, prompt(g.turn))
+	io.WriteString(w.asAgent, `{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}`+"\n")
+	w.expect(w.toACPX, `{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}`)
+	// It also comes with how much to think. A model without that level is prompted anyway.
+	g.effort = "high"
+	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
+	w.expect(w.toAgent, mode("auto"))
+	go io.WriteString(w.asAgent, failed+"\n")
+	w.expect(w.toAgent, `{"id":"amai-agent/own","jsonrpc":"2.0","method":"session/set_config_option","params":{"configId":"effort","sessionId":"S","value":"high"}}`)
 	go io.WriteString(w.asAgent, failed+"\n")
 	w.expect(w.toAgent, prompt(g.turn))
 	// The sender dies while the agent works.

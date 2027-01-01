@@ -212,7 +212,7 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 	defer closeGate()
 	args = append(args, "prompt", "-s", s.Name, "--file", "-")
 	for attempt := 0; ; attempt++ {
-		result, err := l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, args, t.Resume, promptInput(t, gate.turn), emit)
+		result, err := l.run(ctx, s.Backend, l.acpxHome(s.Backend, true), env, args, t.Resume, blocks(t.Text, t.Images, map[string]string{turnKey: gate.turn}), emit)
 		if !errors.Is(err, errExiting) || attempt == 20 {
 			return result, err
 		}
@@ -224,12 +224,16 @@ func (l *Layer) Prompt(ctx context.Context, s execution.Session, t execution.Tur
 	}
 }
 
-// promptInput is what ACPX reads a prompt from: a JSON array of ACP content
-// blocks, which it passes on as they are. It leaves optional images out if the
-// backend does not take any.
-func promptInput(t execution.Turn, turn string) string {
-	blocks := []map[string]any{{"type": "text", "text": t.Text, "_meta": map[string]string{turnKey: turn}}}
-	for _, image := range t.Images {
+// blocks is what ACPX reads a prompt from: a JSON array of ACP content blocks,
+// which it passes on as they are. It leaves optional images out if the backend
+// does not take any.
+func blocks(text string, images []execution.Image, meta map[string]string) string {
+	said := map[string]any{"type": "text", "text": text}
+	if meta != nil {
+		said["_meta"] = meta
+	}
+	blocks := []map[string]any{said}
+	for _, image := range images {
 		blocks = append(blocks, map[string]any{"type": "image", "mimeType": image.MIME, "data": image.Data,
 			"_meta": map[string]bool{"ai.openclaw/optional": true}})
 	}

@@ -120,6 +120,6 @@ func (a *App) ServeTools(ctx context.Context, name string) error {
 		}
 		scope = a.Scope(cwd)
 	}
-	srv := &mcp.MemoryServer{Memory: a.Memory, Store: a.Store, Scope: scope, Session: os.Getenv(mcp.SessionVar)}
+	srv := &mcp.MemoryServer{Memory: a.Memory, Store: a.Store, Scope: scope, Session: os.Getenv(mcp.SessionVar), Files: a.Home.FilesDir}
 	return srv.Run(ctx, a.version)
 }

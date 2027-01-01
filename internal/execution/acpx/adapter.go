@@ -30,6 +30,8 @@ type adapter interface {
 	// asks the gate about everything, and one in which it judges by itself what
 	// is safe and asks about the rest. Empty: it has no such choice.
 	modes() (asks, auto string)
+	// effort is the session option for how much the model thinks. Empty: it has none.
+	effort() string
 	// program lists where the backend's own command line may be.
 	program(l *Layer) []string
 	login() login
@@ -70,6 +72,7 @@ func (plain) launch(*Layer, *agent) error                                       
 func (plain) session(*Layer, execution.Session, []mcp.Server) ([]string, error) { return nil, nil }
 func (plain) opening(line []byte) []byte                                        { return line }
 func (plain) modes() (asks, auto string)                                        { return "", "" }
+func (plain) effort() string                                                    { return "" }
 func (plain) program(*Layer) []string                                           { return nil }
 func (plain) login() login                                                      { return login{} }
 func (plain) smallModel() string                                                { return "" }

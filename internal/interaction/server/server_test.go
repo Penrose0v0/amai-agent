@@ -55,6 +55,10 @@ func (f *fakeLayer) Prompt(ctx context.Context, _ execution.Session, t execution
 	return done("echo " + line)
 }
 
+func (f *fakeLayer) Steer(context.Context, execution.Session, string, []execution.Image) error {
+	return execution.ErrNoTurn
+}
+
 func (f *fakeLayer) Exec(_ context.Context, _ execution.Session, text string) (execution.Result, error) {
 	f.execs <- text
 	return execution.Result{Text: `[{"scope":"global","kind":"fact","text":"The cat is called Mochi"}]`}, nil

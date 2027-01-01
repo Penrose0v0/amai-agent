@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,8 +30,9 @@ var MemoryTools = []string{"memory_search", "memory_write", "memory_update", "me
 type MemoryServer struct {
 	Memory  *memory.Memory
 	Store   *store.Store
-	Scope   string // project scope of the calling session
-	Session string // may be empty
+	Scope   string                      // project scope of the calling session
+	Session string                      // may be empty
+	Files   func(session string) string // where the files of a session are
 }
 
 type searchIn struct {
@@ -200,7 +202,11 @@ func (s *MemoryServer) history(ctx context.Context, in historyIn) (string, error
 	}
 	var b strings.Builder
 	for _, m := range messages {
-		fmt.Fprintf(&b, "[%d] %s via %s (%s):\n%s\n\n", m.Seq, m.Role, m.Backend, m.Status, m.Text)
+		fmt.Fprintf(&b, "[%d] %s via %s (%s):\n%s\n", m.Seq, m.Role, m.Backend, m.Status, m.Text)
+		for _, f := range m.Files {
+			fmt.Fprintf(&b, "with file: %s\n", filepath.Join(s.Files(in.Session), f.ID, f.Name))
+		}
+		b.WriteString("\n")
 	}
 	return b.String(), nil
 }

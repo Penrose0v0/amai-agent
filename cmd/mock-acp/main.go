@@ -14,10 +14,12 @@
 //	LOOK                 names the images that came with the prompt
 //	MODEL                names the model, small or large, that was selected
 //	SLEEP                waits until cancelled
+//	TAKE                 waits until something is added to the turn and echoes it
 //	anything else        is echoed
 //
 // A memory extraction prompt is answered with one memory per "REMEMBER <text>".
-// Started as "two", it is an agent that does not take images. Started as "mcp",
+// Started as "two", it is an agent that does not take images, nor anything while
+// it works. Started as "mcp",
 // it is no agent but an MCP server with tools that say what they were given.
 package main
 
@@ -34,6 +36,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -65,6 +68,7 @@ type session struct {
 	model   string
 	cwd     string
 	cancel  context.CancelFunc
+	added   chan string
 }
 
 type server struct {
@@ -147,21 +151,23 @@ func (s *server) dispatch(m rpc) {
 		} `json:"prompt"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
+	one := !slices.Contains(os.Args, "two")
 	reply := func(v any) { s.send(rpc{ID: m.ID, Result: raw(v)}) }
 	switch m.Method {
 	case "initialize":
 		reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "mock-acp", "version": "1"},
-			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]bool{"image": !slices.Contains(os.Args, "two")}}})
+			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]bool{"image": one}},
+			"_meta":             map[string]any{"steering": map[string]any{"supported": one}}})
 	case "session/new":
 		id := rand.Text()
 		s.mu.Lock()
-		s.sessions[id] = &session{servers: p.MCPServers, cwd: p.Cwd, model: "small"}
+		s.sessions[id] = &session{servers: p.MCPServers, cwd: p.Cwd, model: "small", added: make(chan string)}
 		s.mu.Unlock()
 		s.save(id)
 		reply(map[string]any{"sessionId": id, "configOptions": models("small")})
 	case "session/load":
 		data, err := os.ReadFile(s.file(p.SessionID))
-		sess := &session{servers: p.MCPServers, cwd: p.Cwd, model: "small"}
+		sess := &session{servers: p.MCPServers, cwd: p.Cwd, model: "small", added: make(chan string)}
 		if err != nil || json.Unmarshal(data, sess) != nil {
 			s.send(rpc{ID: m.ID, Error: &rpcError{Code: -32603, Message: "session not found"}})
 			return
@@ -184,6 +190,24 @@ func (s *server) dispatch(m rpc) {
 			sess.cancel()
 		}
 		s.mu.Unlock()
+	case "_session/steering":
+		s.mu.Lock()
+		sess := s.sessions[p.SessionID]
+		s.mu.Unlock()
+		outcome := "promptRequired"
+		var text string
+		for _, block := range p.Prompt {
+			text += block.Text + strings.Repeat("+", min(1, len(block.Data)))
+		}
+		select {
+		case sess.added <- text:
+			outcome = "injected"
+			s.mu.Lock()
+			sess.Prompts = append(sess.Prompts, text)
+			s.mu.Unlock()
+		case <-time.After(100 * time.Millisecond):
+		}
+		reply(map[string]string{"outcome": outcome})
 	case "session/prompt":
 		var text strings.Builder
 		var images []string
@@ -269,6 +293,14 @@ func (s *server) act(ctx context.Context, id string, sess *session, prompt strin
 	case "SLEEP":
 		<-ctx.Done()
 		return ""
+	case "TAKE":
+		s.say(id, "waiting")
+		select {
+		case text := <-sess.added:
+			return "\n\ntook: " + text
+		case <-ctx.Done():
+			return ""
+		}
 	case "MODEL":
 		s.mu.Lock()
 		defer s.mu.Unlock()

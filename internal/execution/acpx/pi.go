@@ -30,6 +30,8 @@ func (pi) session(l *Layer, _ execution.Session, servers []mcp.Server) ([]string
 	return nil, writeJSON(filepath.Join(l.piDir(), "mcp.json"), map[string]any{"mcpServers": piServers(servers)})
 }
 
+func (pi) effort() string { return "thought_level" }
+
 func (pi) program(l *Layer) []string { return []string{modulePath(l.Home, "pi", ".bin", "pi")} }
 
 func (pi) login() login {
