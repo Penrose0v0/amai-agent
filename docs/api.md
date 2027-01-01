@@ -57,7 +57,7 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | `started` | 一轮开始，`text` 是提示。别的客户端发起的也会收到 |
 | `text` | 回答的下一段 |
 | `tool`、`tool_update` | `tool`：`{id,name,title,kind,status,input}`。更新只带变化的字段，按 `id` 合并。`status` 是 `pending`、`in_progress`、`completed`、`failed` |
-| `approval` | 询问：`{id,title,detail,kind,grant,expires}`。`grant` 说明"本会话"会包括什么，空则不能选。决定后再发一次，带 `answer`：`once`、`session`、`deny`、`expired` |
+| `approval` | 询问：`{id,title,detail,kind,machine,grant,expires}`。`machine` 是操作发生的设备，没有就是 Agent 所在的电脑。`grant` 说明"本会话"会包括什么，空则不能选。决定后再发一次，带 `answer`：`once`、`session`、`deny`、`expired` |
 | `denied` | 没有询问就被拒绝的操作 |
 | `compaction`、`notice` | 后端压缩了上下文；其他说明 |
 | `done` | 这一轮结束。有回答时带 `message`，出错时带 `error`，中断时两者都有 |

@@ -30,6 +30,9 @@ type adapter interface {
 	// asks the gate about everything, and one in which it judges by itself what
 	// is safe and asks about the rest. Empty: it has no such choice.
 	modes() (asks, auto string)
+	// judgesTools reports whether, in the second mode, it also judges calls of
+	// our tools before it makes them, and not only its own actions.
+	judgesTools() bool
 	// program lists where the backend's own command line may be.
 	program(l *Layer) []string
 	login() login
@@ -70,6 +73,7 @@ func (plain) launch(*Layer, *agent) error                                       
 func (plain) session(*Layer, execution.Session, []mcp.Server) ([]string, error) { return nil, nil }
 func (plain) opening(line []byte) []byte                                        { return line }
 func (plain) modes() (asks, auto string)                                        { return "", "" }
+func (plain) judgesTools() bool                                                 { return false }
 func (plain) program(*Layer) []string                                           { return nil }
 func (plain) login() login                                                      { return login{} }
 func (plain) smallModel() string                                                { return "" }

@@ -33,11 +33,13 @@ type Upstream struct {
 	http    http.RoundTripper // nil: the default one
 	only    []string          // the tools to pass on; nil: all
 	wait    time.Duration     // for it to answer at all
+	decides bool              // it may leave decisions to us, as Amai does
 }
 
 // Ask decides whether a tool may be called. The arguments are exactly what the
-// server will get.
-type Ask func(ctx context.Context, tool string, arguments json.RawMessage) bool
+// server will get. device is empty, or the name of the user's device that the
+// call acts on and where we have to decide as about our own computer.
+type Ask func(ctx context.Context, tool string, arguments json.RawMessage, device string) bool
 
 // basics is what a server gets of our environment. The rest can hold secrets,
 // such as the login of the backend.
@@ -238,10 +240,10 @@ func (l *link) add(srv *sdk.Server, tool *sdk.Tool) (err error) {
 		if err != nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: err.Error()}
 		}
-		if !l.ask(ctx, tool.Name, arguments) {
-			return refusal("This call was not allowed. Do not try to reach the same result in another way; tell the user."), nil
+		if !l.ask(ctx, tool.Name, arguments, "") {
+			return refusal(notAllowed), nil
 		}
-		res, err := l.call(ctx, &sdk.CallToolParams{Name: tool.Name, Arguments: arguments}, retry)
+		res, err := l.decided(ctx, &sdk.CallToolParams{Name: tool.Name, Arguments: arguments}, arguments, retry)
 		if answer := answered(err); answer != nil {
 			return nil, answer
 		}
@@ -251,6 +253,28 @@ func (l *link) add(srv *sdk.Server, tool *sdk.Tool) (err error) {
 		return res, nil
 	})
 	return nil
+}
+
+const notAllowed = "This call was not allowed. Do not try to reach the same result in another way; tell the user."
+
+// decided calls a tool, and decides about the call if the server wants us to.
+// Only the server knows if it does, and it can change at any time, so we offer
+// it with every call. A server that does not know the offer decides by itself.
+func (l *link) decided(ctx context.Context, p *sdk.CallToolParams, arguments json.RawMessage, retry bool) (*sdk.CallToolResult, error) {
+	if !l.to.decides {
+		return l.call(ctx, p, retry)
+	}
+	p.Meta = sdk.Meta{decisionKey: offered}
+	res, err := l.call(ctx, p, retry)
+	if err != nil || res.Meta[decisionKey] != needed {
+		return res, err
+	}
+	device, _ := res.Meta[deviceKey].(string)
+	if device == "" || !l.ask(ctx, p.Name, arguments, device) {
+		return refusal(notAllowed), nil
+	}
+	p.Meta = sdk.Meta{decisionKey: given}
+	return l.call(ctx, p, retry)
 }
 
 func refusal(text string) *sdk.CallToolResult {

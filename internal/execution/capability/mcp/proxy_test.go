@@ -54,7 +54,7 @@ func remote(url, token string) *Upstream {
 	return &Upstream{name: "Amai", url: url, header: http.Header{"Authorization": {"Bearer " + token}}, wait: 3 * time.Second, only: AmaiTools}
 }
 
-func always(context.Context, string, json.RawMessage) bool { return true }
+func always(context.Context, string, json.RawMessage, string) bool { return true }
 
 func connect(t *testing.T, u *Upstream, ask Ask) *sdk.ClientSession {
 	t.Helper()
@@ -243,7 +243,7 @@ func TestProxyAsksAboutTheCall(t *testing.T) {
 	allow := true
 	u := remote(ts.URL, "")
 	u.only = nil
-	conn := connect(t, u, func(_ context.Context, tool string, arguments json.RawMessage) bool {
+	conn := connect(t, u, func(_ context.Context, tool string, arguments json.RawMessage, _ string) bool {
 		asked = append(asked, tool+" "+string(arguments))
 		return allow
 	})
@@ -298,6 +298,51 @@ func TestServers(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %v, want %v", permissions, got, want)
+		}
+	}
+}
+
+// Where Amai leaves the decision to us, nothing happens before we decided, and
+// an answer of ours goes out only then. Others are not told that we can decide.
+func TestProxyDecidesForAmai(t *testing.T) {
+	var got []string
+	srv := sdk.NewServer(&sdk.Implementation{Name: "amai", Version: "1"}, nil)
+	srv.AddTool(&sdk.Tool{Name: "run_command", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, r *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		decision, _ := r.Params.Meta["amai/decision"].(string)
+		got = append(got, decision+" "+string(r.Params.Arguments))
+		if decision == "offered" && strings.Contains(string(r.Params.Arguments), "Studio") {
+			return &sdk.CallToolResult{IsError: true, Meta: sdk.Meta{"amai/decision": "needed", "amai/device": "Studio"}}, nil
+		}
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "done"}}}, nil
+	})
+	ts := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, nil))
+	t.Cleanup(ts.Close)
+	const studio, desk = `{"command":"ls","device":"Studio"}`, `{"command":"ls","device":"Desk"}`
+	for _, c := range []struct {
+		arguments      string
+		decides, allow bool
+		asked, got     []string
+		ok             bool
+	}{
+		{studio, true, true, []string{"", "Studio"}, []string{"offered " + studio, "given " + studio}, true},
+		{studio, true, false, []string{"", "Studio"}, []string{"offered " + studio}, false},
+		{desk, true, false, []string{""}, []string{"offered " + desk}, true},
+		{studio, false, true, []string{""}, []string{" " + studio}, true},
+	} {
+		got = nil
+		var asked []string
+		u := remote(ts.URL, "")
+		u.only, u.decides = nil, c.decides
+		conn := connect(t, u, func(_ context.Context, _ string, arguments json.RawMessage, device string) bool {
+			if string(arguments) != c.arguments {
+				t.Errorf("asked about %s", arguments)
+			}
+			asked = append(asked, device)
+			return device == "" || c.allow
+		})
+		res, err := conn.CallTool(t.Context(), &sdk.CallToolParams{Name: "run_command", Arguments: json.RawMessage(c.arguments)})
+		if err != nil || res.IsError == c.ok || !slices.Equal(asked, c.asked) || !slices.Equal(got, c.got) {
+			t.Errorf("%+v: %+v, %v; asked %q, the server got %q", c, res, err, asked, got)
 		}
 	}
 }

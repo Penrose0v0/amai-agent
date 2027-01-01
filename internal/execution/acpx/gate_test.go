@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,14 +44,19 @@ func codexTool() permissionRequest {
 
 func testGate(t *testing.T, permissions string, approve func(context.Context, execution.Permission) bool) (*gate, *[]string) {
 	t.Helper()
+	return testGateFor(t, "", permissions, approve)
+}
+
+func testGateFor(t *testing.T, backend, permissions string, approve func(context.Context, execution.Permission) bool) (*gate, *[]string) {
+	t.Helper()
 	l := &Layer{Home: home.Home{Root: t.TempDir()}, Servers: func(execution.Session) []mcp.Server {
-		return []mcp.Server{{Name: "amai-agent", Approve: []string{"memory_write"}}, {Name: "mail", Approve: []string{"search"}}}
+		return []mcp.Server{{Name: "amai-agent", Approve: []string{"memory_write"}}, {Name: "mail", Approve: []string{"search"}}, {Name: "amai", Approve: mcp.AmaiDeviceTools}}
 	}}
 	if err := os.MkdirAll(l.Home.SkillsDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var refused []string
-	g, err := l.newGate(execution.Session{Workspace: t.TempDir(), Permissions: permissions}, approve,
+	g, err := l.newGate(execution.Session{Backend: backend, Workspace: t.TempDir(), Permissions: permissions}, approve,
 		func(e execution.Event) { refused = append(refused, e.Text) }, &sync.Mutex{})
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +205,7 @@ func TestGateDecidesOnToolCalls(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "s.sock")
 	t.Setenv(gateVar, path)
-	if AskTool(t.Context(), send.Server, send.Name, send.Arguments) {
+	if AskTool(t.Context(), send.Server, send.Name, send.Arguments, "") {
 		t.Error("allowed while no turn is running")
 	}
 	stop, err := g.listen(t.Context(), path)
@@ -208,12 +214,86 @@ func TestGateDecidesOnToolCalls(t *testing.T) {
 	}
 	defer stop()
 	want := execution.Permission{Title: "mcp__mail__send", Detail: "n: 12345678901234567890\nto: bo", Kind: "other", Grant: "using mcp__mail__send"}
-	if !AskTool(t.Context(), send.Server, send.Name, send.Arguments) || asked != want {
+	if !AskTool(t.Context(), send.Server, send.Name, send.Arguments, "") || asked != want {
 		t.Errorf("asked %+v", asked)
 	}
 	if asked = (execution.Permission{}); g.decide(t.Context(), codexTool()) || asked.Title != "" {
 		t.Error("the user was asked about a tool without a name")
 	}
+}
+
+// On a device where the user wants the session to have the permissions it has
+// here, a command is treated like one of the backend's own on this computer.
+func TestGateOnDevices(t *testing.T) {
+	command := func(v string) toolCall {
+		return toolCall{Server: "amai", Name: "run_command", Arguments: mustMarshal(map[string]any{"device": "dev-1", "command": v, "timeout_seconds": 60}), Device: "Studio"}
+	}
+	click := toolCall{Server: "amai", Name: "control_screen", Arguments: json.RawMessage(`{"action":"click"}`), Device: "Studio"}
+	for _, c := range []struct {
+		backend, permissions string
+		call                 toolCall
+		want                 bool
+	}{
+		{"claude", "approve-reads", command("make"), false},
+		{"claude", "approve-reads+execute", command("make"), true},
+		{"claude", "approve-reads+execute", click, false},
+		{"claude", "approve-reads+fetch", command("make"), false},
+		{"claude", "approve-all", command("make"), true},
+		{"claude", "approve-all", click, true},
+		{"claude", "deny-all", command("make"), false},
+		{"claude", "auto", command("make"), true}, // it got here, so the backend let it pass
+		{"codex", "auto", command("make"), false}, // does not judge calls of tools
+		{"own", "auto", command("make"), false},
+		{"own", "approve-reads", toolCall{Server: "amai", Name: "control_screen", Arguments: json.RawMessage(`{}`), Device: "Studio"}, false},
+	} {
+		g, refused := testGateFor(t, c.backend, c.permissions, nil)
+		if got := g.decideTool(t.Context(), c.call); got != c.want || len(*refused) == 1 == c.want {
+			t.Errorf("%s, %s, %s: allowed %v, refusals %q", c.backend, c.permissions, c.call.Arguments, got, *refused)
+		}
+	}
+
+	g, _ := testGateFor(t, "claude", "approve-all", nil)
+	if g.decideTool(t.Context(), toolCall{Server: "amai", Name: "run_command", Arguments: json.RawMessage("null"), Device: "Studio"}) {
+		t.Error("allowed a call without arguments")
+	}
+
+	// What the backend had doubts about is for the user, and until that call is
+	// here nothing else counts as let pass.
+	g, refused := testGateFor(t, "claude", "auto", nil)
+	doubtful := request("mcp__amai__run_command", "x", "other", map[string]any{"device": "dev-1", "command": "rm -rf build", "timeout_seconds": 60.0})
+	if !g.decide(t.Context(), doubtful) { // the tool asks by itself
+		t.Error("the call did not get to the tool")
+	}
+	for i, want := range []bool{false, false, true} {
+		call := []toolCall{command("make"), command("rm -rf build"), command("make")}[i]
+		if got := g.decideTool(t.Context(), call); got != want {
+			t.Errorf("step %d: allowed %v", i, got)
+		}
+	}
+	if !slices.Equal(*refused, []string{"make", "rm -rf build"}) {
+		t.Errorf("refused %q", *refused)
+	}
+
+	var asked execution.Permission
+	g, _ = testGateFor(t, "claude", "approve-reads", func(_ context.Context, p execution.Permission) bool { asked = p; return true })
+	call := toolCall{Server: "amai", Name: "run_command", Arguments: json.RawMessage(`{"device":"dev-1","command":"cat >a <<E\nx\nE","working_directory":"~/app"}`), Device: "Studio"}
+	want := execution.Permission{Title: "cat >a <<E …", Detail: "command: cat >a <<E\nx\nE\ndevice: Studio\nworking_directory: ~/app", Kind: "execute",
+		Machine: "Studio", Grant: "running exactly on \"Studio\" in ~/app: cat >a <<E\nx\nE"}
+	if !g.decideTool(t.Context(), call) || asked != want {
+		t.Errorf("asked %+v", asked)
+	}
+	want = execution.Permission{Title: "mcp__amai__control_screen", Detail: "action: click\ndevice: Studio", Kind: "other", Machine: "Studio", Grant: `using mcp__amai__control_screen on "Studio"`}
+	if !g.decideTool(t.Context(), click) || asked != want {
+		t.Errorf("asked %+v", asked)
+	}
+}
+
+func mustMarshal(v any) json.RawMessage {
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return data
 }
 
 // wire is a relay with the test in the place of both ACPX and the agent.
@@ -344,12 +424,19 @@ func TestRelay(t *testing.T) {
 	mode := func(id string) string {
 		return `{"id":"amai-agent/mode","jsonrpc":"2.0","method":"session/set_mode","params":{"modeId":"` + id + `","sessionId":"S"}}`
 	}
-	g.mode = home.ApproveReads
+	turnIn := func(mode string) { // once nothing of the turn before reads it anymore
+		stop()
+		g.mode = mode
+		if stop, err = g.listen(t.Context(), path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turnIn(home.ApproveReads)
 	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
 	w.expect(w.toAgent, mode("default"))
 	go io.WriteString(w.asAgent, failed+"\n")
 	w.expect(w.toACPX, `{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"the backend did not go back to asking for permission"}}`)
-	g.mode = home.Auto
+	turnIn(home.Auto)
 	go io.WriteString(w.asACPX, prompt(g.turn)+"\n")
 	w.expect(w.toAgent, mode("auto"))
 	go io.WriteString(w.asAgent, failed+"\n")

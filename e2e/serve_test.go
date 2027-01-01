@@ -121,7 +121,7 @@ type event struct {
 	Type, Session, Text, Machine string
 	Running                      map[string][]event
 	Tool                         struct{ ID, Name, Kind, Status string }
-	Approval                     struct{ ID, Title, Detail, Kind, Grant, Answer string }
+	Approval                     struct{ ID, Title, Detail, Kind, Machine, Grant, Answer string }
 	Message                      struct{ Text, Status string }
 	Error                        struct{ Code string }
 }

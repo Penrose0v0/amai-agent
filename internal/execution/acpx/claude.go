@@ -56,6 +56,8 @@ func (claude) smallModel() string { return "haiku" }
 // For a model without it, the adapter takes the mode that accepts edits instead.
 func (claude) modes() (asks, auto string) { return "default", "auto" }
 
+func (claude) judgesTools() bool { return true }
+
 // opening makes Claude Code run without any settings file and without MCP
 // servers other than the given ones. Allow rules and hooks in the project's or
 // the user's settings would act before a permission request reaches the gate,

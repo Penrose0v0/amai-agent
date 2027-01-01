@@ -18,7 +18,9 @@
 //
 // A memory extraction prompt is answered with one memory per "REMEMBER <text>".
 // Started as "two", it is an agent that does not take images. Started as "mcp",
-// it is no agent but an MCP server with tools that say what they were given.
+// it is no agent but an MCP server with tools that say what they were given,
+// and as "amai" one that stands in for Amai: it may run commands on "Studio" as
+// on the agent's own computer, and on "Desk" when the user approves it in Amai.
 package main
 
 import (
@@ -78,6 +80,13 @@ type server struct {
 }
 
 func main() {
+	if slices.Contains(os.Args, "amai") {
+		if err := serveAmai(); err != nil {
+			fmt.Fprintln(os.Stderr, "mock-acp:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if slices.Contains(os.Args, "mcp") {
 		if err := serveTools(); err != nil {
 			fmt.Fprintln(os.Stderr, "mock-acp:", err)
@@ -412,5 +421,25 @@ func serveTools() error {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 			})
 	}
+	return srv.Run(context.Background(), &mcp.StdioTransport{})
+}
+
+func serveAmai() error {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "amai", Version: "1"}, nil)
+	srv.AddTool(&mcp.Tool{Name: "run_command", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct{ Device, Command string }
+		if err := json.Unmarshal(r.Params.Arguments, &in); err != nil {
+			return nil, err
+		}
+		decision, _ := r.Params.Meta["amai/decision"].(string)
+		text := "ran on " + in.Device + ": " + in.Command
+		switch {
+		case in.Device != "Studio" || decision == "":
+			text = "approved in Amai, " + text
+		case decision == "offered":
+			return &mcp.CallToolResult{IsError: true, Meta: mcp.Meta{"amai/decision": "needed", "amai/device": in.Device}}, nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+	})
 	return srv.Run(context.Background(), &mcp.StdioTransport{})
 }

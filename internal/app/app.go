@@ -108,8 +108,8 @@ func (a *App) ServeTools(ctx context.Context, name string) error {
 		if err != nil {
 			return err
 		}
-		return up.Proxy(ctx, func(ctx context.Context, tool string, arguments json.RawMessage) bool {
-			return acpx.AskTool(ctx, name, tool, arguments)
+		return up.Proxy(ctx, func(ctx context.Context, tool string, arguments json.RawMessage, device string) bool {
+			return acpx.AskTool(ctx, name, tool, arguments, device)
 		})
 	}
 	scope := os.Getenv(mcp.ScopeVar)
