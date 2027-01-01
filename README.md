@@ -7,7 +7,7 @@
 - 所有数据在一个目录里，程序是单个二进制文件。
 - 独立运行。[Amai](docs/amai-integration.md) 是可选的个人记忆来源，不在线也不影响使用；反过来，Amai App 可以用它作助手，并在设置里安装它，不需要终端。
 
-当前状态：**v0.3.0**，早期版本。在 macOS（Apple 芯片）上用真实的 Claude Code 和 Codex 验证过，包括在一段对话里来回切换。其他平台只编译过。哪些经过真实验证、哪些没有，见 [docs/verification.md](docs/verification.md)；已知限制见 [docs/release.md](docs/release.md)。
+当前状态：**v0.4.0**，早期版本。在 macOS（Apple 芯片）上用真实的 Claude Code 和 Codex 验证过，包括在一段对话里来回切换。其他平台只编译过。哪些经过真实验证、哪些没有，见 [docs/verification.md](docs/verification.md)；已知限制见 [docs/release.md](docs/release.md)。
 
 它让模型在你的电脑上以你的权限执行命令。默认逐次询问，但这是确认，不是沙箱。
 
@@ -16,8 +16,8 @@
 **下载**（macOS，Apple 芯片）：
 
 ```sh
-curl -fLO https://github.com/Penrose0v0/amai-agent/releases/download/v0.3.0/amai-agent-darwin-arm64
-curl -fL https://github.com/Penrose0v0/amai-agent/releases/download/v0.3.0/SHA256SUMS | shasum -a 256 -c
+curl -fLO https://github.com/Penrose0v0/amai-agent/releases/download/v0.4.0/amai-agent-darwin-arm64
+curl -fL https://github.com/Penrose0v0/amai-agent/releases/download/v0.4.0/SHA256SUMS | shasum -a 256 -c
 mkdir -p ~/.local/bin && install -m 755 amai-agent-darwin-arm64 ~/.local/bin/amai-agent
 ```
 

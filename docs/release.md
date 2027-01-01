@@ -1,30 +1,26 @@
-# v0.3.0
+# v0.4.0
 
-Claude Code 和 Codex 用同一套工具、技能和审批，可以在一段对话里来回切换。
+对话更像平常的 AI：执行中可以接着说话，可以发文件和图片，打开面板时就提前启动。Agent 也知道自己在哪台电脑上了。
 
-**请尽快升级，如果用 ChatGPT 账号登录了 Codex**：v0.2.0 里 Codex 会自己带上账号里的连接器（邮件、日历、GitHub 等）和插件，它们不经过这里的配置。这一版不再带上，需要的写进 `[mcp]`。
+- **执行中接着说**：一轮进行中发来的消息马上交给后端，与直接使用 Claude Code、Codex 一样；后端不支持时等这一轮结束。
+- **文件和图片**：随消息发给 Agent，随会话保存和删除，进备份。Agent 读它们不用批准；要求改动时在副本上改，原件不变。回答里能显示工作目录等处的图片。
+- **思考强度**：每个会话可以选，能选的级别随模型变化。
+- **搜索和改名**：按标题或内容找对话。每一步能看到完整的命令和输出。
+- **提前启动**（`POST /v1/warm`）：客户端知道使用者要提问时先启动后端，不调用模型。在一台 MacBook Air 上，新会话到第一个字从约 6 秒降到约 1.5 秒（提前 6 秒启动时）。
+- **知道自己在哪台电脑**：要用另一台设备时直接用 Amai 的设备工具，不再先在本机找，也不再去试 SSH。
+- **设备与 Agent 自己的电脑同等权限**：在 Amai 里可以给一台设备这一级，命令按会话的权限模式处理，不再每条都问。缺省仍是每次询问，需要 Amai 0.7.0。
 
-- MCP 服务在 `config.toml` 里配置一次，各后端相同；密钥不交给后端。见 [backends.md](backends.md#mcp)。
-- 技能也只有一份：自己的 `skills/`，加上你信任的项目里的 `.agents/skills`、`.claude/skills`（`amai-agent skill trust`）。
-- MCP 工具按实际收到的调用审批：Codex 的询问里现在有工具名和参数。
-- 新的权限模式 `auto`：Claude Code 和 Codex 自己的审查模型先判断，拿不准的才询问。默认仍是逐次询问。
-- 接口可以列出各后端的模型，并在对话中途换模型和权限，供 Amai App 在输入框旁边选择。
-- 新命令：`mcp list`、`skill list`、`skill trust`；`doctor` 检查 MCP 服务和技能。
+修正：后台服务或 SSH 里运行 `setup` 时，不再把已经装好的 Claude Code 换成自带的旧版。
 
-行为变化：
+接口见 [api.md](api.md)，证据见 [verification.md](verification.md)。
 
-- `--allow execute` 不再连带放行 Codex 的 MCP 工具；任务里要用的写进该服务的 `approve`。
-- 不再隐式读取 `~/.agents/skills` 和未经信任的项目技能（此前 Codex、Pi 会读）；想用就放进 `skills/`。
+## 从 v0.3.0 升级
 
-## 从 v0.2.0 升级
+先 `amai-agent backup create`，换上新程序，再运行 `amai-agent setup && amai-agent service install`。已配对的客户端照常使用，HTTP 接口只有增加；上面的功能在 App 里要用 Amai 0.7.0。
 
-先 `amai-agent backup create`，换上新程序，再运行 `amai-agent setup && amai-agent service install`。数据库没有变化，HTTP 接口只有增加，已配对的客户端照常使用；在 App 的面板里选择模式和模型要等下一版 Amai。每个会话第一次继续时会提示换了新的后端会话，内容由保存的对话补上。
+**数据库升到版本 3，v0.3.0 打不开**：要退回就换回旧程序，并从升级前的备份恢复，之后的对话不会保留。
 
-在 Amai App 里安装的 Agent 随 App 更新：Amai 0.6.0 自带的是 v0.2.0，要等带 v0.3.0 的下一版。
-
-要退回：换回 v0.2.0 的程序，再 `service install`，数据可以直接用。但配置里写了 `[mcp]`、`trusted_projects` 或 `permissions = "auto"` 时 v0.2.0 不能启动，先删掉它们；改成 `auto` 的会话在 v0.2.0 里也不能继续，先改回来。
-
-从 v0.1.0 升级也一样，但数据库会升到版本 2，v0.1.0 打不开，要退回就从备份恢复。
+在 Amai App 里安装的 Agent 随 App 更新：Amai 0.7.0 自带 v0.4.0，更新 App 后在「设置 → 助手」里按提示更新。Amai 0.6.0 自带的是 v0.2.0；从那里升上来时，v0.3.0 的行为变化也适用，见 [v0.3.0 的说明](https://github.com/Penrose0v0/amai-agent/releases/tag/v0.3.0)。
 
 ## 支持范围
 
@@ -43,13 +39,15 @@ Claude Code 和 Codex 用同一套工具、技能和审批，可以在一段对�
 ## 已知限制
 
 - Agent 执行的命令以使用者的权限运行，没有沙箱（Codex 在 `auto` 下除外）。
-- `auto` 的判断可能出错；使用者明确要求的命令，有风险也可能直接执行。
+- `auto` 的判断可能出错；使用者明确要求的命令，有风险也可能直接执行。给了设备同等权限时，在那台设备上也一样。
+- 发给 Agent 的文件不检查内容，包括里面有没有密钥；它们会交给所选的模型服务。
 - Codex 可以不经询问读取工作目录以外的文件；操作被拒绝时会结束这一轮。
 - 同时连着几个客户端时，询问会发给每一个，先答的生效。
 - 使用者平时的 Claude Code 技能、插件、hooks、MCP 在这里不可用，要用的在这里配置一次。
 - MCP 不支持 SSE、资源、提示词和反向询问。
 - 新信任的项目，正在运行的服务要重启才知道。
 - 换一种说法或语言时，记忆检索通常找不到（[benchmark.md](benchmark.md)）。
+- 执行中接着说、文件和思考强度用真实的 Claude 试过；没有用真实的 Codex 模型和 Pi 试过。
 - 从 Amai App 里完成一次真实的登录没有验证过，命令行的登录验证过。
 - 程序没有 Apple 签名和公证。
 - 命令读到桌面、文稿、下载文件夹时，macOS 在运行 Agent 的机器上弹窗，回答之前命令停着，见 [deployment.md](deployment.md#macos)。
