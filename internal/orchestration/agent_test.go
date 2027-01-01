@@ -474,7 +474,7 @@ func TestWhatIsAddedSplitsTheTurn(t *testing.T) {
 	if err != nil || m.Text != "Blue and round." {
 		t.Fatalf("%+v %v", m, err)
 	}
-	if got := f.sent[len(f.sent)-4:]; !strings.Contains(got[0], "x.txt (text/plain") || !strings.Contains(got[0], "a window") || !strings.HasSuffix(got[0], "\n\nin blue") || got[2] != "and round" || got[3] != "added" {
+	if got := f.sent[len(f.sent)-4:]; !strings.Contains(got[0], "x.txt (text/plain") || !strings.Contains(got[0], "a window") || !strings.HasSuffix(got[0], "\n\nin blue") || !strings.Contains(got[2], duringText) || !strings.HasSuffix(got[2], "\n\nand round") || got[3] != "added" {
 		t.Errorf("sent %q", got)
 	}
 	messages, err := a.Store.Messages(t.Context(), s.ID, 0)

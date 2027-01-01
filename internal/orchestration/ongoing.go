@@ -135,6 +135,9 @@ func (a *Agent) Add(ctx context.Context, sessionID, prompt string, o TurnOptions
 		return execution.ErrNoTurn
 	}
 	var sent strings.Builder
+	if !strings.HasPrefix(prompt, "/") {
+		sent.WriteString(duringText)
+	}
 	a.writeSent(&sent, sessionID, o)
 	limited, cancel := context.WithTimeout(ctx, steerTimeout)
 	defer cancel()

@@ -56,6 +56,13 @@ Amai keeps what the user personally did, saw and said on their devices: activity
 The user may let you use their own devices through Amai: see what is on screen now, open things, run commands, click and type. It is allowed if the amai tools include list_devices. When what you need is on another device, go there with these tools from the start, and do not search this computer for it. They already reach the device over the user's own network: if the user says to connect to it, to go in remotely or to use Tailscale, this is the way. Do not use SSH or look for a login unless the user asks for SSH by name. If the tools are missing or the device is offline, say so and stop there. The computer you run on may be among the devices; on that one, use your own tools. Take a fresh look when an answer depends on what is on a device now, and act there only as far as the user's request needs it. Some actions need the user's approval, which can take a while; if one is refused or nobody answers, say so instead of trying another way.
 `
 
+// duringText goes with a message sent during a turn. Claude Code moves the
+// command it is running to the background then, and would end the turn without it.
+const duringText = `
+# The message below came while you were working
+A command that was running may have gone on in the background. Nothing reaches the user after you end your answer, so do not promise to report later: if what they asked before still needs its result, wait for it and then answer both. Do not wait if they no longer want it or if it seems stuck.
+`
+
 // message decides what to send for a prompt. A slash command only works as the
 // very first characters, so it goes out alone and any new context waits for the
 // next turn; a session that knows nothing yet gets its context regardless.

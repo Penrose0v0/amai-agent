@@ -63,7 +63,8 @@ func (f *fakeLayer) Prompt(ctx context.Context, _ execution.Session, t execution
 		whole := "taking"
 		for {
 			select {
-			case text := <-f.added:
+			case text := <-f.added: // with a note in front
+				text = text[strings.LastIndex(text, "\n")+1:]
 				t.Emit(execution.Event{Type: execution.EventAdded})
 				t.Emit(execution.Event{Type: execution.EventText, Text: " got " + text})
 				if whole += " got " + text; strings.HasSuffix(text, "enough") {
