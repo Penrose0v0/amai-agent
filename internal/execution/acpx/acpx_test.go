@@ -47,6 +47,40 @@ func TestClaudeProgram(t *testing.T) {
 	}
 }
 
+// Setup also runs where PATH is short. It must not take that for an uninstalled
+// Claude Code and bring back the older one that comes with the adapter.
+func TestSetupFindsClaudeWithoutPath(t *testing.T) {
+	root := t.TempDir()
+	program := func(parts ...string) string {
+		t.Helper()
+		path := filepath.Join(append([]string{root}, parts...)...)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, nil, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	t.Setenv("HOME", filepath.Join(root, "user"))
+	t.Setenv("PATH", filepath.Join(root, "bin"))
+	expect := func(before, want string) {
+		t.Helper()
+		if got := findClaude(before); got != want {
+			t.Errorf("found %q, want %q", got, want)
+		}
+	}
+	gone := filepath.Join(root, "gone", "claude")
+	expect("", "")
+	expect(gone, "")
+	expect(filepath.Dir(program("dir", "file")), "")
+	official := program("user", ".local", "bin", "claude")
+	expect("", official)
+	expect(gone, official)
+	other := program("nvm", "claude")
+	expect(other, other)
+	expect(other, other) // and again the next time
+	onPath := program("bin", "claude")
+	expect(other, onPath)
+}
+
 // A prompt that meets the last turn's process just as it exits is sent again.
 // Anything else that goes wrong is not: the backend may have acted already.
 func TestPromptOutlastsAnExitingProcess(t *testing.T) {

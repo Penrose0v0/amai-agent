@@ -7,7 +7,7 @@
 | 登录 | `login claude`：生成一年有效的令牌，粘贴保存。没有时使用平时 Claude Code 的登录 | `login codex`，与平时的 Codex 分开；没有浏览器的机器加 `--device-auth` | `login pi`，在打开的界面里输入 `/login`；与平时的 Pi 分开，保存在 `backends/pi` |
 | 状态 | 真实验证过 | 真实验证过 | 只验证到"未登录"的提示 |
 
-`setup` 会记住当时找到的 `node` 和 `claude` 的位置，后台服务没有终端的 PATH，要靠它。升级或移动了这两个程序（例如用 nvm 换了 Node 版本）后，如果提示未安装，重新运行 `amai-agent setup`。
+`setup` 会记住当时找到的 `node` 和 `claude` 的位置，后台服务没有终端的 PATH，要靠它。`claude` 依次找 PATH、上次记下的位置、官方安装程序用的 `~/.local/bin`，所以经 SSH 或由后台服务（在 App 里安装、登录）运行 `setup`，不会换回自带的旧版。装在别处、又从没在终端里运行过 `setup` 时找不到，在终端里运行一次就会记住。升级或移动了这两个程序（例如用 nvm 换了 Node 版本）后，如果提示未安装，重新运行 `amai-agent setup`。
 
 Claude Code 会照常把会话记录存在 `~/.claude/projects` 里，Codex 存在 `backends/codex` 里；删掉不影响这里的会话。
 

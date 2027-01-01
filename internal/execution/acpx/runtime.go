@@ -99,10 +99,7 @@ func Setup(ctx context.Context, h home.Home, backends []string, log io.Writer) e
 		loc.Node = node
 	}
 	fmt.Fprintf(log, "node: %s\n", loc.Node)
-	loc.Claude = ""
-	if path, err := exec.LookPath("claude"); err == nil {
-		loc.Claude = path
-	}
+	loc.Claude = findClaude(loc.Claude)
 	data, err := json.MarshalIndent(loc, "", "  ")
 	if err != nil {
 		return err
@@ -118,6 +115,23 @@ func Setup(ctx context.Context, h home.Home, backends []string, log io.Writer) e
 		}
 	}
 	return nil
+}
+
+// findClaude returns the Claude Code installed on this machine, or "". PATH alone
+// does not tell: setup also runs in the background service and over ssh, where it
+// is short. So the one found before counts as long as it is there, and then the
+// place where Claude Code's own installer puts it.
+func findClaude(before string) string {
+	candidates := []string{"claude", before}
+	if user, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(user, ".local", "bin", "claude"))
+	}
+	for _, name := range candidates {
+		if path, err := exec.LookPath(name); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 func findNode(ctx context.Context, h home.Home, log io.Writer) (string, error) {
