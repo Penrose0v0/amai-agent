@@ -73,8 +73,9 @@ key        = PBKDF2-SHA256(码：大写、去掉分隔符，O→0，I、L→1；
 | 接口 | 作用 |
 |---|---|
 | `GET /healthz` | `{"status","version"}`，不需要令牌 |
-| `GET /v1/sessions?limit=` | 会话，最近用过的在前 |
+| `GET /v1/sessions?limit=` | 提过问的会话，最近用过的在前 |
 | `POST /v1/sessions` | 创建：`{"workspace","backend","model","permissions"}`，都可以省略 |
+| `POST /v1/warm` | 使用者可能马上要提问时，提前启动后端，不调用模型：`{"session"}`，或像上面那样创建一个新的。立即返回 202 和会话，后端随后几秒内就绪；这时来的提问会等它，不会得到 `busy`。没有用上的后端空闲 `warm_ttl` 后退出 |
 | `PATCH /v1/sessions/{id}` | 换后端、模型或权限：`{"backend","model","permissions"}`，只写要改的；从下一轮起生效，返回会话。换后端而不给模型时用配置里的 |
 | `DELETE /v1/sessions/{id}` | 删除会话和其中的消息；执行中返回 `busy` |
 | `GET /v1/sessions/{id}/messages?after=<seq>` | 消息：`{seq,role,backend,text,status,created_at}`；回答查过 Amai 时还有 `sources`：`[{category,section,date}]` |

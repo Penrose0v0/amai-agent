@@ -25,6 +25,16 @@ type fakeLayer struct {
 	exec   string
 	execIn string
 	during func(execution.Turn) // what happens before the answer
+	warmed []string
+	warm   func(ctx context.Context, n int) error
+}
+
+func (f *fakeLayer) Warm(ctx context.Context, s execution.Session, resume string) error {
+	f.warmed = append(f.warmed, s.Backend+"/"+s.Name+" "+resume)
+	if f.warm != nil {
+		return f.warm(ctx, len(f.warmed))
+	}
+	return nil
 }
 
 func (f *fakeLayer) Prompt(_ context.Context, s execution.Session, t execution.Turn) (execution.Result, error) {

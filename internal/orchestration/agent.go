@@ -31,7 +31,8 @@ type Agent struct {
 	Memory  *memory.Memory
 	Layer   execution.Layer
 
-	grants grants
+	grants  grants
+	warming warming
 }
 
 // Options for a new session. Empty fields take configured defaults.
@@ -108,7 +109,7 @@ func (a *Agent) SetPermissions(ctx context.Context, s store.Session, permissions
 
 // DeleteSession removes a session that nobody is using.
 func (a *Agent) DeleteSession(ctx context.Context, id string) error {
-	lock, err := a.lock(id)
+	lock, err := a.lock(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -117,8 +118,27 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	return a.Store.DeleteSession(ctx, id)
 }
 
-// lock keeps other processes and requests out of a session.
-func (a *Agent) lock(sessionID string) (*flock.Flock, error) {
+// lock keeps other processes and requests out of a session. It waits for this
+// process to finish warming it up, or interrupts that when ctx ends.
+func (a *Agent) lock(ctx context.Context, sessionID string) (*flock.Flock, error) {
+	for {
+		a.warming.Lock()
+		w := a.warming.sessions[sessionID]
+		if w == nil {
+			defer a.warming.Unlock()
+			return a.tryLock(sessionID)
+		}
+		a.warming.Unlock()
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+			w.cancel()
+			<-w.done
+		}
+	}
+}
+
+func (a *Agent) tryLock(sessionID string) (*flock.Flock, error) {
 	lock := flock.New(filepath.Join(a.Home.RunDir(), "session-"+sessionID+".lock"))
 	if ok, err := lock.TryLock(); err != nil {
 		return nil, err
@@ -154,7 +174,7 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 	if emit == nil {
 		emit = func(execution.Event) {}
 	}
-	lock, err := a.lock(sessionID)
+	lock, err := a.lock(ctx, sessionID)
 	if err != nil {
 		return none, err
 	}
@@ -225,10 +245,12 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		}
 		result, err = a.Layer.Prompt(ctx, execution.Session{
 			Backend: s.Backend, Model: s.Model, Workspace: dir, Permissions: permissions, Tag: s.ID, Scope: scope,
-			Name: fmt.Sprintf("amai-%s-g%d", s.ID, native.Generation),
+			Name: nativeName(s.ID, native),
 		}, execution.Turn{Text: text, Images: o.Images, Resume: native.SessionID, Emit: watch, Approve: a.approver(s.ID, o)})
 		if errors.Is(err, execution.ErrContextLost) && attempt == 0 {
-			emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
+			if native.SessionID != "" { // otherwise it was only warmed up, and nothing is lost
+				emit(execution.Event{Type: execution.EventNotice, Text: s.Backend + " no longer has this session; continuing in a new one from the saved conversation"})
+			}
 			native = store.Native{Generation: native.Generation + 1, Injected: map[string]string{}}
 			continue
 		}
@@ -254,6 +276,11 @@ func (a *Agent) Turn(ctx context.Context, sessionID, prompt string, o TurnOption
 		native.Injected = map[string]string{} // compaction may have dropped the memories: give them again
 	}
 	return reply, errors.Join(err, serr, a.Store.SaveNative(record, s.ID, s.Backend, native))
+}
+
+// nativeName is what the execution layer knows a backend's session by.
+func nativeName(id string, native store.Native) string {
+	return fmt.Sprintf("amai-%s-g%d", id, native.Generation)
 }
 
 func title(prompt string) string {

@@ -151,6 +151,7 @@ func (s *api) handler(remote bool) http.Handler {
 	v1.HandleFunc("PATCH /v1/sessions/{id}", s.changeSession)
 	v1.HandleFunc("POST /v1/sessions/{id}/backend", s.switchBackend)
 	v1.HandleFunc("POST /v1/sessions/{id}/turns", s.turn)
+	v1.HandleFunc("POST /v1/warm", s.warm)
 	v1.HandleFunc("GET /v1/memory", s.memory)
 	v1.HandleFunc("GET /v1/jobs", s.jobs)
 	v1.HandleFunc("GET /v1/settings", s.settings)
@@ -270,25 +271,59 @@ func (s *api) sessions(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, list)
 }
 
+// newSession is what a client can choose for a new session.
+type newSession struct{ Workspace, Backend, Model, Permissions string }
+
+func (s *api) create(ctx context.Context, in newSession) (store.Session, error) {
+	if in.Backend != "" {
+		if err := s.checkBackend(in.Backend); err != nil {
+			return store.Session{}, err
+		}
+	}
+	v, err := s.Agent.NewSession(ctx, orchestration.Options{
+		Workspace: in.Workspace, Backend: in.Backend, Model: in.Model, Permissions: in.Permissions, Origin: Origin})
+	if err != nil {
+		return v, errors.Join(errBadRequest, err)
+	}
+	return v, nil
+}
+
 func (s *api) createSession(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Workspace, Backend, Model, Permissions string }
-	if err := read(w, r, maxBody, &in); err != nil {
+	var in newSession
+	err := read(w, r, maxBody, &in)
+	var v store.Session
+	if err == nil {
+		v, err = s.create(r.Context(), in)
+	}
+	if err != nil {
 		fail(w, err)
 		return
 	}
-	if in.Backend != "" {
-		if err := s.checkBackend(in.Backend); err != nil {
-			fail(w, err)
-			return
-		}
+	reply(w, http.StatusCreated, v)
+}
+
+// warm gets ready for a prompt that the client expects, in a session or in a new
+// one. It is one request, so that no session is left behind where it is unknown.
+func (s *api) warm(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Session string
+		newSession
 	}
-	v, err := s.Agent.NewSession(r.Context(), orchestration.Options{
-		Workspace: in.Workspace, Backend: in.Backend, Model: in.Model, Permissions: in.Permissions, Origin: Origin})
+	err := read(w, r, maxBody, &in)
+	var v store.Session
+	switch {
+	case err != nil:
+	case in.Session != "":
+		v, err = s.Agent.Store.Session(r.Context(), in.Session)
+	default:
+		v, err = s.create(r.Context(), in.newSession)
+	}
 	if err != nil {
-		fail(w, errors.Join(errBadRequest, err))
+		fail(w, err)
 		return
 	}
-	reply(w, http.StatusCreated, v)
+	s.hub.Warm(v.ID)
+	reply(w, http.StatusAccepted, v)
 }
 
 func (s *api) deleteSession(w http.ResponseWriter, r *http.Request) {

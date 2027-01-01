@@ -95,6 +95,9 @@ func (m model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Input []map[string]any
 	}
 	_ = json.Unmarshal(data, &in)
+	if strings.Contains(string(data), `"warm up"`) {
+		m.t.Error("the model was asked in order to warm up")
+	}
 	send := func(kind string, v map[string]any) {
 		v["type"] = kind
 		out, _ := json.Marshal(v)
@@ -237,6 +240,9 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			t.Parallel()
 			m := *m
 			m.t = t
+			s := *s
+			s.t = t
+			exited := s.warm(`{"workspace":%q,"backend":%q}`, m.ws, backend) // long before it is used
 			run := func(want string, args ...string) {
 				t.Helper()
 				if out := m.run(append([]string{"run", "-b", backend}, args...)...); !strings.Contains(out, want) {
@@ -259,8 +265,6 @@ func testBackends(t *testing.T, m *machine, s *service) {
 			}
 			run("Remembered as", fmt.Sprintf(`MCP amai-agent/memory_write {"text":"The %s fact","kind":"fact"}`, backend))
 
-			s := *s
-			s.t = t
 			var offer struct {
 				Default string
 				Models  []struct{ ID string }
@@ -284,6 +288,14 @@ func testBackends(t *testing.T, m *machine, s *service) {
 				}
 			}
 			c := s.stream()
+			// What was started ahead is used, also if it has exited in the meantime: an
+			// unused session is not on the backend's disk.
+			for _, id := range []string{s.warm(`{"workspace":%q,"backend":%q}`, m.ws, backend), exited} {
+				c.say(`{"session":%q,"prompt":"hello"}`, id)
+				if done, seen := c.untilIn(id, "done"); !strings.HasSuffix(done.Message.Text, "ok") || strings.Contains(seen, "notice") {
+					t.Errorf("warmed up before: %s", seen)
+				}
+			}
 			for _, answer := range []string{"deny", "session"} {
 				c.say(`{"session":%q,"prompt":"MCP probe/change {\"to\":\"bo\"}"}`, session.ID)
 				question, _ := c.untilIn(session.ID, "approval")
